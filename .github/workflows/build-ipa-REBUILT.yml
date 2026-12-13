@@ -1,0 +1,65 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build TunUnityFS for iOS
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Verify project files
+        run: |
+          test -f TunUnityFS.xcodeproj/project.pbxproj
+          test -f TunUnityFS/TunUnityFSApp.swift
+          test -f TunUnityFS/Info.plist
+          test -f TunUnityFS/index.html
+
+      - name: Build app
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project TunUnityFS.xcodeproj \
+            -scheme TunUnityFS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/TunUnityFS.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+          test -f "$APP_PATH/index.html"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          mkdir -p Payload
+          ditto "$APP_PATH" Payload/TunUnityFS.app
+          /usr/bin/zip -qry TunUnityFS-unsigned.ipa Payload
+          test -s TunUnityFS-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TunUnityFS-unsigned-IPA
+          path: TunUnityFS-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
