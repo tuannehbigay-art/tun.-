@@ -12,66 +12,46 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
-      - name: Locate Xcode Project and Scheme
-        id: find_project
+      - name: Fix Xcode Project Structure
         run: |
-          # Tìm .xcworkspace hoặc .xcodeproj sâu tối đa 3 cấp thư mục
-          WORKSPACE=$(find . -maxdepth 3 -name "*.xcworkspace" ! -path "*/project.xcworkspace/*" | head -n 1)
-          PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
-
-          if [ -n "$WORKSPACE" ]; then
-            echo "target_flag=-workspace \"$WORKSPACE\"" >> $GITHUB_OUTPUT
-            PROJECT_DIR=$(dirname "$WORKSPACE")
-            LIST_CMD="xcodebuild -list -workspace \"$WORKSPACE\""
-          elif [ -n "$PROJECT" ]; then
-            echo "target_flag=-project \"$PROJECT\"" >> $GITHUB_OUTPUT
-            PROJECT_DIR=$(dirname "$PROJECT")
-            LIST_CMD="xcodebuild -list -project \"$PROJECT\""
-          else
-            echo "::error::Không tìm thấy file .xcodeproj hoặc .xcworkspace nào trong repo!"
-            exit 1
+          if [ -f "project.pbxproj" ]; then
+            mkdir -p TunUnityFS.xcodeproj
+            mv project.pbxproj TunUnityFS.xcodeproj/
           fi
 
-          echo "project_dir=$PROJECT_DIR" >> $GITHUB_OUTPUT
+          SUBDIR=$(grep -oE '[A-Za-z0-9_-]+/Info\.plist' TunUnityFS.xcodeproj/project.pbxproj | head -n 1 | cut -d'/' -f1)
+          if [ -n "$SUBDIR" ] && [ ! -d "$SUBDIR" ]; then
+            mkdir -p "$SUBDIR"
+            cp -f Info.plist TunUnityFSApp.swift index.html "$SUBDIR/" 2>/dev/null || true
+          fi
 
-          # Tự động lấy tên Scheme hợp lệ đầu tiên
-          SCHEME=$(eval $LIST_CMD | awk '/Schemes:/,0' | grep -v "Schemes:" | sed 's/^[[:space:]]*//' | grep -v "^$" | head -n 1)
+      - name: Detect Scheme and Build Archive
+        run: |
+          SCHEME=$(xcodebuild -list -project TunUnityFS.xcodeproj | awk '/Schemes:/,0' | grep -v "Schemes:" | sed 's/^[[:space:]]*//' | grep -v "^$" | head -n 1)
           if [ -z "$SCHEME" ]; then
-            SCHEME="Unity-iPhone"
+            SCHEME="TunUnityFS"
           fi
-          echo "scheme=$SCHEME" >> $GITHUB_OUTPUT
-          echo "Đã tìm thấy: $TARGET_FLAG | Scheme: $SCHEME"
+          echo "Building Scheme: $SCHEME"
 
-      - name: Install CocoaPods (if Podfile exists)
-        working-directory: ${{ steps.find_project.outputs.project_dir }}
-        run: |
-          if [ -f "Podfile" ]; then
-            pod install --repo-update
-          fi
-
-      - name: Build Unsigned Archive
-        run: |
           xcodebuild archive \
-            ${{ steps.find_project.outputs.target_flag }} \
-            -scheme "${{ steps.find_project.outputs.scheme }}" \
+            -project TunUnityFS.xcodeproj \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -archivePath "$RUNNER_TEMP/TunUnityFS.xcarchive" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             DEVELOPMENT_TEAM=""
 
-      - name: Package IPA
+      - name: Package Unsigned IPA
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
-          APP_PATH=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -name "*.app" | head -n 1)
+          APP_PATH=$(find "$RUNNER_TEMP/TunUnityFS.xcarchive/Products/Applications" -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "::error::Build thành công nhưng không thấy file .app bên trong Archive!"
+            echo "::error::Không tìm thấy file .app sau khi archive!"
             exit 1
           fi
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
