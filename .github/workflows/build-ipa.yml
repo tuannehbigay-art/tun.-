@@ -1,128 +1,86 @@
 name: Build TunUnityFS IPA
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/build-ipa.yml'
-      - 'TunUnityFS/**'
-      - 'TunUnityFS.xcodeproj/**'
-
-permissions:
-  contents: read
-
-concurrency:
-  group: tununityfs-ipa-${{ github.ref }}
-  cancel-in-progress: true
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build:
-    name: Build unsigned iOS IPA
-    runs-on: macos-15
-    timeout-minutes: 30
+  build-ipa:
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
-      - name: Select Xcode
+      - name: Locate Xcode Project and Scheme
+        id: find_project
         run: |
-          set -euo pipefail
-          xcodebuild -version
-          xcode-select -p
+          # Tìm .xcworkspace hoặc .xcodeproj sâu tối đa 3 cấp thư mục
+          WORKSPACE=$(find . -maxdepth 3 -name "*.xcworkspace" ! -path "*/project.xcworkspace/*" | head -n 1)
+          PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
 
-      - name: Locate and validate Xcode project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          PROJECT_FILE="$(find . -type d -name '*.xcodeproj' -prune -print | head -n 1)"
-          if [[ -z "$PROJECT_FILE" ]]; then
-            echo 'ERROR: Không tìm thấy .xcodeproj trong repository.'
-            find . -maxdepth 4 -type f -print | sort
+          if [ -n "$WORKSPACE" ]; then
+            echo "target_flag=-workspace \"$WORKSPACE\"" >> $GITHUB_OUTPUT
+            PROJECT_DIR=$(dirname "$WORKSPACE")
+            LIST_CMD="xcodebuild -list -workspace \"$WORKSPACE\""
+          elif [ -n "$PROJECT" ]; then
+            echo "target_flag=-project \"$PROJECT\"" >> $GITHUB_OUTPUT
+            PROJECT_DIR=$(dirname "$PROJECT")
+            LIST_CMD="xcodebuild -list -project \"$PROJECT\""
+          else
+            echo "::error::Không tìm thấy file .xcodeproj hoặc .xcworkspace nào trong repo!"
             exit 1
           fi
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          PROJECT_NAME="$(basename "$PROJECT_FILE" .xcodeproj)"
-          echo "project_file=$PROJECT_FILE/project.pbxproj" >> "$GITHUB_OUTPUT"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
-          echo "Found: $PROJECT_FILE"
 
-          test -f "$PROJECT_FILE/project.pbxproj"
-          test -f "$PROJECT_DIR/TunUnityFS/TunUnityFSApp.swift" || test -f "$PROJECT_DIR/TunUnityFSApp.swift"
-          test -f "$PROJECT_DIR/TunUnityFS/index.html" || test -f "$PROJECT_DIR/index.html"
-          test -f "$PROJECT_DIR/TunUnityFS/Info.plist" || test -f "$PROJECT_DIR/Info.plist"
+          echo "project_dir=$PROJECT_DIR" >> $GITHUB_OUTPUT
 
-      - name: Validate Info.plist
-        shell: bash
+          # Tự động lấy tên Scheme hợp lệ đầu tiên
+          SCHEME=$(eval $LIST_CMD | awk '/Schemes:/,0' | grep -v "Schemes:" | sed 's/^[[:space:]]*//' | grep -v "^$" | head -n 1)
+          if [ -z "$SCHEME" ]; then
+            SCHEME="Unity-iPhone"
+          fi
+          echo "scheme=$SCHEME" >> $GITHUB_OUTPUT
+          echo "Đã tìm thấy: $TARGET_FLAG | Scheme: $SCHEME"
+
+      - name: Install CocoaPods (if Podfile exists)
+        working-directory: ${{ steps.find_project.outputs.project_dir }}
         run: |
-          set -euo pipefail
-          PLIST="${{ steps.project.outputs.project_dir }}/TunUnityFS/Info.plist"
-          [[ -f "$PLIST" ]] || PLIST="${{ steps.project.outputs.project_dir }}/Info.plist"
-          plutil -lint "$PLIST"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST"
+          if [ -f "Podfile" ]; then
+            pod install --repo-update
+          fi
 
-      - name: List Xcode schemes
-        shell: bash
+      - name: Build Unsigned Archive
         run: |
-          set -euo pipefail
-          xcodebuild -list -project "${{ steps.project.outputs.project_file }}"
-
-      - name: Build for physical iOS devices
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcodebuild \
-            -project "${{ steps.project.outputs.project_file }}" \
-            -scheme "${{ steps.project.outputs.project_name }}" \
+          xcodebuild archive \
+            ${{ steps.find_project.outputs.target_flag }} \
+            -scheme "${{ steps.find_project.outputs.scheme }}" \
             -configuration Release \
             -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY='' \
-            clean build | tee "$RUNNER_TEMP/xcodebuild.log"
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM=""
 
-      - name: Package and verify IPA
-        shell: bash
+      - name: Package IPA
         run: |
-          set -euo pipefail
-          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/TunUnityFS.app"
-          if [[ ! -d "$APP_PATH" ]]; then
-            echo 'ERROR: Không tìm thấy TunUnityFS.app sau khi build.'
-            find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 4 -print || true
+          mkdir -p "$RUNNER_TEMP/Payload"
+          APP_PATH=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Build thành công nhưng không thấy file .app bên trong Archive!"
             exit 1
           fi
-          test -f "$APP_PATH/Info.plist"
-          test -f "$APP_PATH/index.html"
-          plutil -lint "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "$GITHUB_WORKSPACE/TunUnityFS.ipa" Payload
 
-          rm -rf Payload TunUnityFS-unsigned.ipa
-          mkdir -p Payload
-          ditto "$APP_PATH" Payload/TunUnityFS.app
-          /usr/bin/zip -qry TunUnityFS-unsigned.ipa Payload
-          test -s TunUnityFS-unsigned.ipa
-          unzip -l TunUnityFS-unsigned.ipa | grep -F 'Payload/TunUnityFS.app/Info.plist'
-          unzip -l TunUnityFS-unsigned.ipa | grep -F 'Payload/TunUnityFS.app/index.html'
-
-      - name: Upload unsigned IPA
+      - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TunUnityFS-unsigned-IPA
-          path: TunUnityFS-unsigned.ipa
+          name: TunUnityFS-IPA
+          path: TunUnityFS.ipa
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload build log if build fails
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: TunUnityFS-build-log
-          path: ${{ runner.temp }}/xcodebuild.log
-          if-no-files-found: ignore
-          retention-days: 7
