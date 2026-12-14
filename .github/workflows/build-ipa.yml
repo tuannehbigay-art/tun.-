@@ -4,7 +4,42 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
-name: Build TunUnityFS Native IPA (3D Skeleton + Full Tools)
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Original assetindexer File in Repo
+        run: |
+          FOUND_FILE=$(find . -maxdepth 1 -type f -name "assetindexer*" | head -n 1 | sed 's|^\./||')
+          if [ -z "$FOUND_FILE" ]; then
+            echo "::error::Không tìm thấy tệp gốc bắt đầu bằng 'assetindexer' ở thư mục gốc repo!"
+            exit 1
+          fi
+
+          SIZE=$(wc -c < "$FOUND_FILE" | tr -d ' ')
+          HEADER=$(head -c 7 "$FOUND_FILE" | tr -d '\0')
+          echo "Đã tìm thấy: $FOUND_FILE (${SIZE} bytes, Header: $HEADER)"
+
+          if [ "$HEADER" != "UnityFS" ]; then
+            echo "::error::Tệp $FOUND_FILE không có chữ ký UnityFS hợp lệ (Header: $HEADER)!"
+            exit 1
+          fi
+
+          cp -f "$FOUND_FILE" "$RUNNER_TEMP/assetindexer_bundled"
+          printf "%s" "$FOUND_FILE" > "$RUNNER_TEMP/assetindexer_orig_name"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate Pure Native SwiftUI + SceneKit 3D name: Build TunUnityFS Native IPA (3D Skeleton + Full Tools)
 
 on:
   push:
@@ -2319,38 +2354,6 @@ jobs:
           name: TunUnityFS-IPA
           path: TunUnityFS.ipa
           if-no-files-found: error
-jobs:
-  build-ipa:
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify Original assetindexer File in Repo
-        run: |
-          FOUND_FILE=$(find . -maxdepth 1 -type f -name "assetindexer*" | head -n 1 | sed 's|^\./||')
-          if [ -z "$FOUND_FILE" ]; then
-            echo "::error::Không tìm thấy tệp gốc bắt đầu bằng 'assetindexer' ở thư mục gốc repo!"
-            exit 1
-          fi
-
-          SIZE=$(wc -c < "$FOUND_FILE" | tr -d ' ')
-          HEADER=$(head -c 7 "$FOUND_FILE" | tr -d '\0')
-          echo "Đã tìm thấy: $FOUND_FILE (${SIZE} bytes, Header: $HEADER)"
-
-          if [ "$HEADER" != "UnityFS" ]; then
-            echo "::error::Tệp $FOUND_FILE không có chữ ký UnityFS hợp lệ (Header: $HEADER)!"
-            exit 1
-          fi
-
-          cp -f "$FOUND_FILE" "$RUNNER_TEMP/assetindexer_bundled"
-          printf "%s" "$FOUND_FILE" > "$RUNNER_TEMP/assetindexer_orig_name"
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Pure Native SwiftUI + SceneKit 3D Project
         run: |
           rm -rf *.xcodeproj *.xcworkspace BuildSrc AppSrc AppResources
           find . -maxdepth 3 -name "*.swift" -delete
@@ -2361,10 +2364,12 @@ jobs:
           cat << EOF > BuildSrc/BundledInfo.swift
           enum BundledInfo {
               static let defaultFileName = "$ORIG_NAME"
+              static let adminName = "tuan2319v"
+              static let feedbackURL = "https://t.me/ShareFileFFF"
           }
           EOF
 
-          # 1. Core Binary Engine + Per-Bone Inspector + Binary Diff
+          # 1. Core Binary Engine + Per-Bone Inspector + Shareable Code + Binary Diff
           cat << 'EOF' > BuildSrc/UnityFSEngine.swift
           import Foundation
           import CryptoKit
@@ -2489,6 +2494,58 @@ jobs:
                       return (data, BundledInfo.defaultFileName)
                   }
                   return nil
+              }
+
+              static func encodeShareCode(
+                  preset: AimPreset,
+                  posX: Float, posY: Float, posZ: Float,
+                  scaleX: Float, scaleY: Float, scaleZ: Float,
+                  atena: Bool, handPillar: Bool,
+                  armLen: Float, armThick: Float,
+                  bodyMul: Float, hbMul: Float
+              ) -> String {
+                  let px = Int(round(posX * 1000))
+                  let py = Int(round(posY * 1000))
+                  let pz = Int(round(posZ * 1000))
+                  let sx = Int(round(scaleX * 100))
+                  let sy = Int(round(scaleY * 100))
+                  let sz = Int(round(scaleZ * 100))
+                  let al = Int(round(armLen * 100))
+                  let at = Int(round(armThick * 100))
+                  let bm = Int(round(bodyMul * 100))
+                  let hm = Int(round(hbMul * 100))
+                  return "TUN-\(preset.rawValue)-\(px),\(py),\(pz)-\(sx),\(sy),\(sz)-\(atena ? 1 : 0)\(handPillar ? 1 : 0)-\(al),\(at),\(bm),\(hm)"
+              }
+
+              static func decodeShareCode(_ code: String) -> (
+                  preset: AimPreset,
+                  px: Float, py: Float, pz: Float,
+                  sx: Float, sy: Float, sz: Float,
+                  atena: Bool, handPillar: Bool,
+                  armLen: Float, armThick: Float,
+                  bodyMul: Float, hbMul: Float
+              )? {
+                  let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+                  let parts = clean.split(separator: "-")
+                  guard parts.count == 6, parts[0] == "TUN",
+                        let pId = Int(parts[1]),
+                        let preset = AimPreset(rawValue: pId) else { return nil }
+
+                  let posArr = parts[2].split(separator: ",").compactMap { Float($0) }
+                  let sclArr = parts[3].split(separator: ",").compactMap { Float($0) }
+                  let flags = Array(parts[4])
+                  let extArr = parts[5].split(separator: ",").compactMap { Float($0) }
+
+                  guard posArr.count == 3, sclArr.count == 3, flags.count == 2, extArr.count == 4 else { return nil }
+
+                  return (
+                      preset,
+                      posArr[0] / 1000.0, posArr[1] / 1000.0, posArr[2] / 1000.0,
+                      sclArr[0] / 100.0, sclArr[1] / 100.0, sclArr[2] / 100.0,
+                      flags[0] == "1", flags[1] == "1",
+                      extArr[0] / 100.0, extArr[1] / 100.0,
+                      extArr[2] / 100.0, extArr[3] / 100.0
+                  )
               }
 
               static func analyze(data: Data, fileName: String, isBundledDefault: Bool = false) -> BundleMetadata {
@@ -2796,7 +2853,7 @@ jobs:
           }
           EOF
 
-          # 2. Interactive 3D Skeleton Rig Preview (SceneKit: Auto 360°, Head Vertical Shift, Horizontal Turn & Stretch)
+          # 2. Interactive 3D Skeleton Rig Preview
           cat << 'EOF' > BuildSrc/Skeleton3DView.swift
           import SwiftUI
           import SceneKit
@@ -2814,6 +2871,7 @@ jobs:
               let armThickness: Float
               let bodyMultiplier: Float
               let horizontalTrigger: Int
+              let pureBlackOLED: Bool
 
               @State private var autoSpin360: Bool = true
               @State private var cameraYawDeg: Float = 0
@@ -2885,16 +2943,15 @@ jobs:
                                   .foregroundColor(.white.opacity(0.85))
                           }
                           .padding(8)
-                          .background(Color.black.opacity(0.62))
+                          .background(Color.black.opacity(0.65))
                           .cornerRadius(8)
                           .padding(8)
                       }
                   }
                   .padding(12)
-                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .background(pureBlackOLED ? Color(white: 0.06) : Color(red: 0.063, green: 0.09, blue: 0.15))
                   .cornerRadius(16)
                   .onChange(of: horizontalTrigger) { _ in
-                      // Khi kéo thanh chỉnh ngang -> tự động quay ngang để quan sát độ rộng đầu/vai
                       autoSpin360 = false
                       cameraYawDeg = (cameraYawDeg == 90) ? -90 : 90
                   }
@@ -2922,7 +2979,7 @@ jobs:
 
               func makeUIView(context: Context) -> SCNView {
                   let scnView = SCNView()
-                  scnView.backgroundColor = UIColor(red: 0.025, green: 0.038, blue: 0.068, alpha: 1)
+                  scnView.backgroundColor = UIColor(red: 0.02, green: 0.03, blue: 0.055, alpha: 1)
                   scnView.allowsCameraControl = true
                   scnView.autoenablesDefaultLighting = true
                   scnView.antialiasingMode = .multisampling4X
@@ -2930,14 +2987,12 @@ jobs:
                   let scene = SCNScene()
                   scnView.scene = scene
 
-                  // Camera
                   let cameraNode = SCNNode()
                   cameraNode.camera = SCNCamera()
                   cameraNode.position = SCNVector3(0, 1.15, 3.35)
                   cameraNode.look(at: SCNVector3(0, 1.05, 0))
                   scene.rootNode.addChildNode(cameraNode)
 
-                  // Floor Grid Ring
                   let floorRing = SCNNode(geometry: SCNTorus(ringRadius: 0.95, pipeRadius: 0.012))
                   floorRing.geometry?.firstMaterial?.diffuse.contents = UIColor.systemTeal.withAlphaComponent(0.35)
                   floorRing.position = SCNVector3(0, 0.0, 0)
@@ -2948,7 +3003,6 @@ jobs:
                   innerRing.position = SCNVector3(0, 0.0, 0)
                   scene.rootNode.addChildNode(innerRing)
 
-                  // Root Rig Node
                   let rigRoot = SCNNode()
                   rigRoot.name = "RigRoot"
                   scene.rootNode.addChildNode(rigRoot)
@@ -2981,29 +3035,24 @@ jobs:
                   let cyanBone = UIColor(red: 0.18, green: 0.85, blue: 0.78, alpha: 1)
                   let jointColor = UIColor.white
 
-                  // Body Pivot
                   let bodyPivot = SCNNode()
                   root.addChildNode(bodyPivot)
                   coord.bodyPivot = bodyPivot
 
-                  // Hips
                   let hips = makeJoint(radius: 0.085, color: .systemOrange)
                   hips.position = SCNVector3(0, 0.95, 0)
                   bodyPivot.addChildNode(hips)
                   coord.hipsNode = hips
 
-                  // Spine
                   let spine = makeBoneLimb(radius: 0.048, height: 0.48, color: cyanBone)
                   spine.position = SCNVector3(0, 1.22, 0)
                   bodyPivot.addChildNode(spine)
 
-                  // Neck
                   let neck = makeJoint(radius: 0.068, color: .systemYellow)
                   neck.position = SCNVector3(0, 1.50, 0)
                   bodyPivot.addChildNode(neck)
                   coord.neckNode = neck
 
-                  // Head Group (moves up/down with posX, stretches horizontally with scaleY, vertically with scaleX)
                   let headGroup = SCNNode()
                   headGroup.position = SCNVector3(0, 1.72, 0)
                   bodyPivot.addChildNode(headGroup)
@@ -3015,14 +3064,12 @@ jobs:
                   headGroup.addChildNode(headMesh)
                   coord.headMesh = headMesh
 
-                  // Aim Crosshair Ring around Head
                   let aimRing = SCNNode(geometry: SCNTorus(ringRadius: 0.22, pipeRadius: 0.01))
                   aimRing.geometry?.firstMaterial?.diffuse.contents = UIColor.systemYellow
                   aimRing.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
                   headGroup.addChildNode(aimRing)
                   coord.aimRing = aimRing
 
-                  // Left & Right Arms
                   let leftArmPivot = SCNNode()
                   leftArmPivot.position = SCNVector3(-0.24, 1.44, 0)
                   bodyPivot.addChildNode(leftArmPivot)
@@ -3041,7 +3088,6 @@ jobs:
                   rightArmPivot.addChildNode(rightArmBone)
                   coord.rightArmPivot = rightArmPivot
 
-                  // Left & Right Legs
                   let leftLeg = makeBoneLimb(radius: 0.044, height: 0.85, color: jointColor.withAlphaComponent(0.75))
                   leftLeg.position = SCNVector3(-0.12, 0.48, 0)
                   bodyPivot.addChildNode(leftLeg)
@@ -3050,7 +3096,6 @@ jobs:
                   rightLeg.position = SCNVector3(0.12, 0.48, 0)
                   bodyPivot.addChildNode(rightLeg)
 
-                  // Atena Beam (Vertical 500.0f antenna indicator)
                   let atenaBeam = makeBoneLimb(radius: 0.014, height: 1.45, color: .systemPurple)
                   atenaBeam.geometry?.firstMaterial?.emission.contents = UIColor.systemPurple
                   atenaBeam.position = SCNVector3(0, 2.35, 0)
@@ -3061,7 +3106,6 @@ jobs:
               private func updateRig(coord: Coordinator) {
                   guard let rigRoot = coord.rigRoot else { return }
 
-                  // 1. 360 Spin vs Horizontal Angle Turn
                   if autoSpin360 {
                       if rigRoot.action(forKey: "spin360") == nil {
                           let spin = SCNAction.repeatForever(SCNAction.rotateBy(x: 0, y: CGFloat.pi * 2, z: 0, duration: 5.5))
@@ -3075,20 +3119,16 @@ jobs:
                       SCNTransaction.commit()
                   }
 
-                  // 2. Head Vertical Shift (nhích tâm lên/xuống theo posX) & Horizontal Shift (posY)
-                  // posX mặc định quanh -0.30; khi giảm (-0.38) tâm nhẹ -> đầu nhích cao lên; khi tăng (-0.20) -> đầu hạ xuống
                   let verticalOffset = (-0.30 - posX) * 1.65
                   let horizOffset = posY * 1.4
                   coord.headGroup?.position = SCNVector3(horizOffset, 1.72 + verticalOffset, 0)
 
-                  // 3. Head Scale (scaleX = chiều cao/dài đầu, scaleY = chiều ngang đầu, scaleZ = độ dày)
                   let sx = max(0.6, min(2.8, scaleX))
                   let sy = max(0.6, min(2.8, scaleY))
                   let sz = max(0.6, min(2.8, scaleZ))
                   coord.headMesh?.scale = SCNVector3(sy, sx, sz)
                   coord.aimRing?.scale = SCNVector3(sy, sz, 1.0)
 
-                  // 4. Preset 1 (Dị tật: đổi màu khớp Hips & Neck)
                   if preset == .diTat {
                       coord.hipsNode?.geometry?.firstMaterial?.diffuse.contents = UIColor.systemPink
                       coord.neckNode?.geometry?.firstMaterial?.diffuse.contents = UIColor.systemOrange
@@ -3097,7 +3137,6 @@ jobs:
                       coord.neckNode?.geometry?.firstMaterial?.diffuse.contents = UIColor.systemYellow
                   }
 
-                  // 5. Tay cột (Arm Length & Thickness)
                   if handPillarEnabled {
                       let len = max(1.0, min(3.5, armLength))
                       let thick = max(1.0, min(3.0, armThickness))
@@ -3108,11 +3147,9 @@ jobs:
                       coord.rightArmPivot?.scale = SCNVector3(1, 1, 1)
                   }
 
-                  // 6. Tỉ lệ cơ thể
                   let bMul = max(0.6, min(2.2, bodyMultiplier))
                   coord.bodyPivot?.scale = SCNVector3(bMul, bMul, bMul)
 
-                  // 7. Atena
                   coord.atenaBeam?.isHidden = !atenaEnabled
               }
 
@@ -3254,7 +3291,7 @@ jobs:
           }
           EOF
 
-          # 4. Full Native SwiftUI App (4 Tabs: Công cụ Aim 3D, Chỉnh Từng Xương, Kho Tệp & Chia Sẻ, Hex & Diff)
+          # 4. Full Native SwiftUI App (4 Tabs + Warning + iOS Quick Workflow + Tool Guide + Admin/Feedback)
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
           import UniformTypeIdentifiers
@@ -3271,6 +3308,7 @@ jobs:
 
           struct MainTabView: View {
               @StateObject private var vault = FileVaultManager()
+              @Environment(\.openURL) private var openURL
 
               @State private var sourceData: Data?
               @State private var sourceName: String = BundledInfo.defaultFileName
@@ -3294,6 +3332,12 @@ jobs:
               @State private var bodyMultiplier: Float = 1.00
               @State private var hitboxMultiplier: Float = 1.00
 
+              @State private var showBanWarning: Bool = true
+              @State private var showToolGuide: Bool = false
+              @State private var pureBlackOLED: Bool = true
+              @State private var pasteShareCodeText: String = ""
+              @State private var showingPasteCodeSheet: Bool = false
+
               @State private var showingImporter = false
               @State private var showingExporter = false
               @State private var exportDocument: BinaryExportDocument?
@@ -3304,6 +3348,14 @@ jobs:
               @State private var showingSaveProfileSheet = false
               @State private var newProfileName = ""
               @State private var selectedBoneForEdit: BoneDetailItem?
+
+              private var appBgColor: Color {
+                  pureBlackOLED ? .black : Color(red: 0.035, green: 0.051, blue: 0.086)
+              }
+
+              private var cardBgColor: Color {
+                  pureBlackOLED ? Color(white: 0.06) : Color(red: 0.063, green: 0.09, blue: 0.15)
+              }
 
               var body: some View {
                   TabView {
@@ -3361,6 +3413,9 @@ jobs:
                   .sheet(isPresented: $showingSaveProfileSheet) {
                       saveProfileModal
                   }
+                  .sheet(isPresented: $showingPasteCodeSheet) {
+                      pasteShareCodeModal
+                  }
                   .sheet(item: $selectedBoneForEdit) { bone in
                       SingleBoneEditorSheet(bone: bone) { newPos, newScale in
                           if let current = patchResult?.outputData ?? sourceData {
@@ -3395,44 +3450,58 @@ jobs:
               // MARK: - TAB 1: CÔNG CỤ AIM & KHUNG XƯƠNG 3D
               private var editorTab: some View {
                   NavigationView {
-                      ScrollView {
-                          VStack(spacing: 14) {
-                              activeSourceCard
+                      ZStack(alignment: .bottom) {
+                          ScrollView {
+                              VStack(spacing: 14) {
+                                  if showBanWarning {
+                                      accountRiskWarningBanner
+                                  }
 
-                              // Khung xương 3D tương tác trực tiếp ngay dưới thông tin tệp
-                              Skeleton3DPreviewCard(
-                                  preset: selectedPreset,
-                                  posX: posX,
-                                  posY: posY,
-                                  scaleX: scaleX,
-                                  scaleY: scaleY,
-                                  scaleZ: scaleZ,
-                                  atenaEnabled: atenaEnabled,
-                                  handPillarEnabled: handPillarEnabled,
-                                  armLength: armLength,
-                                  armThickness: armThickness,
-                                  bodyMultiplier: bodyMultiplier,
-                                  horizontalTrigger: horizontalTurnTrigger
-                              )
+                                  activeSourceCard
 
-                              presetGridCard
+                                  Skeleton3DPreviewCard(
+                                      preset: selectedPreset,
+                                      posX: posX,
+                                      posY: posY,
+                                      scaleX: scaleX,
+                                      scaleY: scaleY,
+                                      scaleZ: scaleZ,
+                                      atenaEnabled: atenaEnabled,
+                                      handPillarEnabled: handPillarEnabled,
+                                      armLength: armLength,
+                                      armThickness: armThickness,
+                                      bodyMultiplier: bodyMultiplier,
+                                      horizontalTrigger: horizontalTurnTrigger,
+                                      pureBlackOLED: pureBlackOLED
+                                  )
 
-                              if !vault.customProfiles.isEmpty {
-                                  savedProfilesBar
+                                  presetGridCard
+
+                                  if !vault.customProfiles.isEmpty {
+                                      savedProfilesBar
+                                  }
+
+                                  floatTuneCard
+                                  extraFeaturesCard
+                                  quickWorkflowCard
+                                  toolExplanationCard
+                                  actionButtonsCard
+
+                                  if let res = patchResult {
+                                      resultCard(res)
+                                  }
+
+                                  adminFeedbackCard
+
+                                  Spacer().frame(height: 76)
                               }
-
-                              floatTuneCard
-                              extraFeaturesCard
-                              actionButtonsCard
-
-                              if let res = patchResult {
-                                  resultCard(res)
-                              }
+                              .padding(.horizontal, 14)
+                              .padding(.vertical, 10)
                           }
-                          .padding(.horizontal, 14)
-                          .padding(.vertical, 10)
+                          .background(appBgColor.ignoresSafeArea())
+
+                          stickyOneHandActionBar
                       }
-                      .background(Color(red: 0.035, green: 0.051, blue: 0.086).ignoresSafeArea())
                       .navigationTitle("TunUnityFS 3D")
                       .navigationBarTitleDisplayMode(.inline)
                       .toolbar {
@@ -3445,14 +3514,60 @@ jobs:
                               .foregroundColor(.teal)
                           }
                           ToolbarItem(placement: .navigationBarTrailing) {
-                              Button {
-                                  showingImporter = true
-                              } label: {
-                                  Label("Đổi tệp", systemImage: "doc.badge.plus")
+                              HStack(spacing: 12) {
+                                  if !showBanWarning {
+                                      Button {
+                                          showBanWarning = true
+                                      } label: {
+                                          Image(systemName: "exclamationmark.triangle.fill")
+                                              .foregroundColor(.orange)
+                                      }
+                                  }
+                                  Button {
+                                      showingImporter = true
+                                  } label: {
+                                      Label("Đổi tệp", systemImage: "doc.badge.plus")
+                                  }
                               }
                           }
                       }
                   }
+              }
+
+              private var accountRiskWarningBanner: some View {
+                  VStack(alignment: .leading, spacing: 8) {
+                      HStack(alignment: .top, spacing: 10) {
+                          Image(systemName: "exclamationmark.triangle.fill")
+                              .font(.title3)
+                              .foregroundColor(.orange)
+
+                          VStack(alignment: .leading, spacing: 4) {
+                              Text("CẢNH BÁO RỦI RO TÀI KHOẢN")
+                                  .font(.caption.bold())
+                                  .foregroundColor(.orange)
+                              Text("Việc can thiệp, chỉnh sửa tài nguyên game có thể bị hệ thống phát hiện và dẫn đến khoá (ban) tài khoản 3 - 7 ngày hoặc có thể bị ban vĩnh viễn. Hãy cân nhắc kỹ trước khi chơi (khuyên dùng tài khoản phụ để thử nghiệm).")
+                                  .font(.caption2)
+                                  .foregroundColor(.white.opacity(0.92))
+                                  .fixedSize(horizontal: false, vertical: true)
+                          }
+
+                          Spacer(minLength: 4)
+
+                          Button {
+                              withAnimation { showBanWarning = false }
+                          } label: {
+                              Image(systemName: "xmark.circle.fill")
+                                  .foregroundColor(.gray)
+                          }
+                      }
+                  }
+                  .padding(12)
+                  .background(Color.orange.opacity(0.14))
+                  .cornerRadius(14)
+                  .overlay(
+                      RoundedRectangle(cornerRadius: 14)
+                          .stroke(Color.orange.opacity(0.65), lineWidth: 1.2)
+                  )
               }
 
               private var activeSourceCard: some View {
@@ -3496,7 +3611,7 @@ jobs:
                       .tint(.teal)
                   }
                   .padding(12)
-                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .background(cardBgColor)
                   .cornerRadius(16)
                   .overlay(
                       RoundedRectangle(cornerRadius: 16)
@@ -3556,7 +3671,7 @@ jobs:
                                   }
                                   .padding(11)
                                   .frame(maxWidth: .infinity, minHeight: 98, alignment: .topLeading)
-                                  .background(Color(red: 0.078, green: 0.115, blue: 0.188))
+                                  .background(pureBlackOLED ? Color(white: 0.08) : Color(red: 0.078, green: 0.115, blue: 0.188))
                                   .cornerRadius(14)
                                   .overlay(
                                       RoundedRectangle(cornerRadius: 14)
@@ -3618,7 +3733,6 @@ jobs:
                           .foregroundColor(.cyan)
                       }
 
-                      // Nút nhích nhẹ tâm lên / xuống (đầu trên khung 3D nhích lên/xuống trực tiếp)
                       HStack(spacing: 8) {
                           Button("↑ Nhẹ tâm (-0.025)") {
                               posX = max(-0.60, posX - 0.025)
@@ -3638,7 +3752,6 @@ jobs:
                       sliderRow("Lên / Xuống tâm (pos.x)", value: $posX, range: -0.60...0.10, step: 0.005)
                       sliderRow("Dài đầu (scale.x)", value: $scaleX, range: 0.80...3.00, step: 0.02)
 
-                      // Chỉnh ngang -> kích hoạt khung xương 3D tự quay góc ngang để quan sát
                       VStack(alignment: .leading, spacing: 4) {
                           HStack {
                               Text("Chỉnh ngang đầu (scale.y · tự quay ngang 3D)")
@@ -3660,7 +3773,7 @@ jobs:
                       sliderRow("Dày trước/sau (scale.z)", value: $scaleZ, range: 0.80...3.00, step: 0.02)
                   }
                   .padding(14)
-                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .background(cardBgColor)
                   .cornerRadius(16)
               }
 
@@ -3705,8 +3818,239 @@ jobs:
                       sliderRow("Tăng Hitbox Tuỳ Chỉnh", value: $hitboxMultiplier, range: 0.50...4.00, step: 0.05)
                   }
                   .padding(14)
-                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .background(cardBgColor)
                   .cornerRadius(16)
+              }
+
+              // 3. NHÓM TIỆN ÍCH THAO TÁC NHANH & CHIA SẺ (iOS WORKFLOW)
+              private var quickWorkflowCard: some View {
+                  let currentShareCode = UnityFSEngine.encodeShareCode(
+                      preset: selectedPreset,
+                      posX: posX, posY: posY, posZ: posZ,
+                      scaleX: scaleX, scaleY: scaleY, scaleZ: scaleZ,
+                      atena: atenaEnabled, handPillar: handPillarEnabled,
+                      armLen: armLength, armThick: armThickness,
+                      bodyMul: bodyMultiplier, hbMul: hitboxMultiplier
+                  )
+
+                  return VStack(alignment: .leading, spacing: 12) {
+                      Label("3. NHÓM TIỆN ÍCH THAO TÁC NHANH & CHIA SẺ (iOS WORKFLOW)", systemImage: "bolt.fill")
+                          .font(.caption.bold())
+                          .foregroundColor(.teal)
+
+                      VStack(alignment: .leading, spacing: 6) {
+                          Text("Mã cấu hình ngắn (gửi nhanh cho bạn bè):")
+                              .font(.caption2)
+                              .foregroundColor(.gray)
+
+                          HStack(spacing: 8) {
+                              Text(currentShareCode)
+                                  .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                  .foregroundColor(.cyan)
+                                  .lineLimit(1)
+                                  .padding(.horizontal, 10)
+                                  .padding(.vertical, 8)
+                                  .frame(maxWidth: .infinity, alignment: .leading)
+                                  .background(Color.white.opacity(0.06))
+                                  .cornerRadius(8)
+
+                              Button {
+                                  UIPasteboard.general.string = currentShareCode
+                                  alertMessage = "Đã sao chép mã cấu hình:\n\(currentShareCode)"
+                              } label: {
+                                  Image(systemName: "doc.on.doc.fill")
+                                      .font(.caption)
+                                      .padding(9)
+                                      .background(Color.teal)
+                                      .foregroundColor(.black)
+                                      .cornerRadius(8)
+                              }
+
+                              Button {
+                                  pasteShareCodeText = UIPasteboard.general.string ?? ""
+                                  showingPasteCodeSheet = true
+                              } label: {
+                                  Text("Dán mã")
+                                      .font(.caption2.bold())
+                                      .padding(.horizontal, 9)
+                                      .padding(.vertical, 9)
+                                      .background(Color.cyan.opacity(0.2))
+                                      .foregroundColor(.cyan)
+                                      .cornerRadius(8)
+                              }
+                          }
+                      }
+
+                      Divider().background(Color.white.opacity(0.1))
+
+                      Toggle(isOn: $pureBlackOLED) {
+                          VStack(alignment: .leading, spacing: 2) {
+                              Text("Giao diện Đen Tuyền OLED (#000000)")
+                                  .font(.subheadline.bold())
+                              Text("Tiết kiệm pin iPhone & làm nổi bật khung xương 3D")
+                                  .font(.caption2)
+                                  .foregroundColor(.gray)
+                          }
+                      }
+                      .tint(.teal)
+                  }
+                  .padding(14)
+                  .background(cardBgColor)
+                  .cornerRadius(16)
+              }
+
+              // GIẢI THÍCH CÔNG CỤ CHỈNH (BAO GỒM MỤC 3. NHÓM TIỆN ÍCH THAO TÁC NHANH & CHIA SẺ iOS WORKFLOW)
+              private var toolExplanationCard: some View {
+                  VStack(alignment: .leading, spacing: 10) {
+                      Button {
+                          withAnimation { showToolGuide.toggle() }
+                      } label: {
+                          HStack {
+                              Label("GIẢI THÍCH CÔNG CỤ & THÔNG SỐ CHỈNH", systemImage: "book.fill")
+                                  .font(.caption.bold())
+                                  .foregroundColor(.cyan)
+                              Spacer()
+                              Image(systemName: showToolGuide ? "chevron.up" : "chevron.down")
+                                  .font(.caption.bold())
+                                  .foregroundColor(.gray)
+                          }
+                      }
+
+                      if showToolGuide {
+                          Divider().background(Color.white.opacity(0.1))
+                          VStack(alignment: .leading, spacing: 8) {
+                              guideBullet("1. Bộ 7 Chế độ Preset & Tinh chỉnh Float32:", "Tự động ghi bộ toạ độ Position & Scale chuẩn IEEE-754 cho xương đầu (bone_Head) của cả Nam & Nữ. Nút Nhẹ tâm (-0.025) nâng khối đầu lên giúp vuốt dễ chạm đầu; Đầm tâm (+0.025) hạ thấp đầu chống vuốt lố; kéo thanh chỉnh ngang tự động xoay ngang khung xương 3D.")
+                              guideBullet("2. Tính năng Mở rộng & Chỉnh Từng Xương:", "Atena ghi mã hex 00 00 FA 43 (500.0f) vào m_LocalAABB; Tay Cột kéo dài & làm dày xương Arm/ForeArm/Hand; tab Từng Xương cho phép sửa độc lập từng khớp xương Nam/Nữ mà giữ nguyên 100% dung lượng byte.")
+                              guideBullet("3. Nhóm Tiện Ích Thao Tác Nhanh & Chia Sẻ (iOS Workflow):", "Cung cấp mã cấu hình ngắn dạng TUN-... để sao chép/dán thông số nhanh; thanh nút nổi 1 tay cố định ở đáy màn hình giúp Tạo & Lưu Tệp ra Files hoặc Gửi Filza chỉ với 1 chạm; hỗ trợ nền Đen Tuyền OLED tiết kiệm pin.")
+                          }
+                      }
+                  }
+                  .padding(14)
+                  .background(cardBgColor)
+                  .cornerRadius(16)
+              }
+
+              private func guideBullet(_ title: String, _ desc: String) -> some View {
+                  VStack(alignment: .leading, spacing: 2) {
+                      Text(title)
+                          .font(.caption.bold())
+                          .foregroundColor(.white)
+                      Text(desc)
+                          .font(.caption2)
+                          .foregroundColor(.gray)
+                          .fixedSize(horizontal: false, vertical: true)
+                  }
+              }
+
+              // Ô FEEDBACK & ADMIN TUAN2319V
+              private var adminFeedbackCard: some View {
+                  VStack(alignment: .leading, spacing: 10) {
+                      HStack {
+                          VStack(alignment: .leading, spacing: 3) {
+                              HStack(spacing: 6) {
+                                  Image(systemName: "person.badge.shield.checkmark.fill")
+                                      .foregroundColor(.teal)
+                                  Text("Admin: \(BundledInfo.adminName)")
+                                      .font(.subheadline.bold())
+                                      .foregroundColor(.white)
+                              }
+                              Text("Góp ý, báo lỗi hoặc cập nhật file OB mới qua Telegram")
+                                  .font(.caption2)
+                                  .foregroundColor(.gray)
+                          }
+                          Spacer()
+                          Button {
+                              if let url = URL(string: BundledInfo.feedbackURL) {
+                                  openURL(url)
+                              }
+                          } label: {
+                              HStack(spacing: 5) {
+                                  Image(systemName: "paperplane.fill")
+                                  Text("Feedback")
+                              }
+                              .font(.caption.bold())
+                              .padding(.horizontal, 12)
+                              .padding(.vertical, 9)
+                              .background(Color.blue)
+                              .foregroundColor(.white)
+                              .cornerRadius(10)
+                          }
+                      }
+
+                      Text(BundledInfo.feedbackURL)
+                          .font(.system(size: 11, design: .monospaced))
+                          .foregroundColor(.cyan)
+                  }
+                  .padding(14)
+                  .background(cardBgColor)
+                  .cornerRadius(16)
+                  .overlay(
+                      RoundedRectangle(cornerRadius: 16)
+                          .stroke(Color.blue.opacity(0.45), lineWidth: 1)
+                  )
+              }
+
+              private var stickyOneHandActionBar: some View {
+                  HStack(spacing: 10) {
+                      Button {
+                          runPatch()
+                          if let res = patchResult {
+                              _ = try? vault.saveToAppDocuments(data: res.outputData, fileName: res.fileName)
+                              exportDocument = BinaryExportDocument(data: res.outputData)
+                              showingExporter = true
+                          }
+                      } label: {
+                          HStack(spacing: 6) {
+                              Image(systemName: "square.and.arrow.down.fill")
+                              Text("Tạo & Lưu Tệp")
+                                  .fontWeight(.bold)
+                          }
+                          .font(.subheadline)
+                          .frame(maxWidth: .infinity)
+                          .padding(.vertical, 13)
+                          .background(
+                              LinearGradient(colors: [.green, .teal], startPoint: .leading, endPoint: .trailing)
+                          )
+                          .foregroundColor(.black)
+                          .cornerRadius(13)
+                      }
+                      .disabled(sourceData == nil)
+
+                      Button {
+                          runPatch()
+                          if let res = patchResult,
+                             let url = try? vault.createTempShareURL(data: res.outputData, fileName: res.fileName) {
+                              shareURL = url
+                              showingShareSheet = true
+                          }
+                      } label: {
+                          HStack(spacing: 6) {
+                              Image(systemName: "square.and.arrow.up.fill")
+                              Text("Gửi Filza")
+                                  .fontWeight(.bold)
+                          }
+                          .font(.subheadline)
+                          .padding(.horizontal, 16)
+                          .padding(.vertical, 13)
+                          .background(Color.cyan.opacity(0.22))
+                          .foregroundColor(.cyan)
+                          .cornerRadius(13)
+                          .overlay(
+                              RoundedRectangle(cornerRadius: 13)
+                                  .stroke(Color.cyan.opacity(0.6), lineWidth: 1.2)
+                          )
+                      }
+                      .disabled(sourceData == nil)
+                  }
+                  .padding(.horizontal, 14)
+                  .padding(.vertical, 10)
+                  .background(Color.black.opacity(0.92))
+                  .overlay(
+                      Rectangle()
+                          .frame(height: 0.5)
+                          .foregroundColor(Color.white.opacity(0.15)),
+                      alignment: .top
+                  )
               }
 
               private var actionButtonsCard: some View {
@@ -3715,7 +4059,7 @@ jobs:
                   } label: {
                       HStack {
                           Image(systemName: "wand.and.stars")
-                          Text("Tạo file đã chỉnh sửa")
+                          Text("Xem chi tiết thay đổi & Tạo bản vá")
                               .fontWeight(.bold)
                       }
                       .frame(maxWidth: .infinity)
@@ -3814,7 +4158,7 @@ jobs:
                       }
                   }
                   .padding(14)
-                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .background(cardBgColor)
                   .cornerRadius(16)
                   .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.green.opacity(0.45), lineWidth: 1))
               }
@@ -3926,6 +4270,30 @@ jobs:
                                   }
                               }
                           }
+
+                          Section(header: Text("Hỗ trợ & Cộng đồng")) {
+                              Button {
+                                  if let url = URL(string: BundledInfo.feedbackURL) {
+                                      openURL(url)
+                                  }
+                              } label: {
+                                  HStack {
+                                      Image(systemName: "paperplane.circle.fill")
+                                          .foregroundColor(.blue)
+                                      VStack(alignment: .leading) {
+                                          Text("Feedback & Kênh Telegram")
+                                              .font(.subheadline.bold())
+                                              .foregroundColor(.white)
+                                          Text("Admin: \(BundledInfo.adminName) · t.me/ShareFileFFF")
+                                              .font(.caption2)
+                                              .foregroundColor(.gray)
+                                      }
+                                      Spacer()
+                                      Image(systemName: "arrow.up.right")
+                                          .foregroundColor(.gray)
+                                  }
+                              }
+                          }
                       }
                       .navigationTitle("Kho tệp & Chia sẻ")
                       .toolbar {
@@ -3970,7 +4338,7 @@ jobs:
                                       }
                                   }
                                   .padding(14)
-                                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                                  .background(cardBgColor)
                                   .cornerRadius(16)
                               }
 
@@ -3988,13 +4356,13 @@ jobs:
                                           .cornerRadius(12)
                                   }
                                   .padding(14)
-                                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                                  .background(cardBgColor)
                                   .cornerRadius(16)
                               }
                           }
                           .padding(14)
                       }
-                      .background(Color(red: 0.035, green: 0.051, blue: 0.086).ignoresSafeArea())
+                      .background(appBgColor.ignoresSafeArea())
                       .navigationTitle("Hex & Binary Diff")
                   }
               }
@@ -4029,6 +4397,42 @@ jobs:
                                       ))
                                   }
                                   showingSaveProfileSheet = false
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private var pasteShareCodeModal: some View {
+                  NavigationView {
+                      Form {
+                          Section(header: Text("Dán chuỗi mã cấu hình (bắt đầu bằng TUN-...)")) {
+                              TextField("TUN-3--385,-75,0-150,150,150-10-185,145,100,100", text: $pasteShareCodeText)
+                                  .font(.system(size: 13, design: .monospaced))
+                          }
+                      }
+                      .navigationTitle("Nhập Mã Cấu Hình")
+                      .toolbar {
+                          ToolbarItem(placement: .cancellationAction) {
+                              Button("Huỷ") { showingPasteCodeSheet = false }
+                          }
+                          ToolbarItem(placement: .confirmationAction) {
+                              Button("Áp dụng") {
+                                  if let parsed = UnityFSEngine.decodeShareCode(pasteShareCodeText) {
+                                      selectedPreset = parsed.preset
+                                      posX = parsed.px; posY = parsed.py; posZ = parsed.pz
+                                      scaleX = parsed.sx; scaleY = parsed.sy; scaleZ = parsed.sz
+                                      atenaEnabled = parsed.atena
+                                      handPillarEnabled = parsed.handPillar
+                                      armLength = parsed.armLen
+                                      armThickness = parsed.armThick
+                                      bodyMultiplier = parsed.bodyMul
+                                      hitboxMultiplier = parsed.hbMul
+                                      showingPasteCodeSheet = false
+                                      alertMessage = "Đã nạp thành công cấu hình từ mã chia sẻ!"
+                                  } else {
+                                      alertMessage = "Mã cấu hình không hợp lệ. Vui lòng kiểm tra lại chuỗi TUN-..."
+                                  }
                               }
                           }
                       }
@@ -4172,8 +4576,8 @@ jobs:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "30.0"
-                  CURRENT_PROJECT_VERSION: "4"
+                  MARKETING_VERSION: "31.3"
+                  CURRENT_PROJECT_VERSION: "8"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
