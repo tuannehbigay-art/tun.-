@@ -15,17 +15,12 @@ jobs:
 
       - name: Verify Original assetindexer File in Repo
         run: |
-          # Tìm tệp assetindexer ở thư mục gốc repo (hỗ trợ cả không đuôi hoặc có đuôi)
-          FOUND_FILE=""
-          for candidate in "assetindexer" "assetindexer.bin" "assetindexer.bundle" "assetindexer.bytes"; do
-            if [ -f "$candidate" ]; then
-              FOUND_FILE="$candidate"
-              break
-            fi
-          done
+          # Tự động tìm mọi tệp bắt đầu bằng 'assetindexer' (kể cả có đuôi .U6Zffc4YIR3...)
+          FOUND_FILE=$(find . -maxdepth 1 -type f -name "assetindexer*" | head -n 1 | sed 's|^\./||')
 
           if [ -z "$FOUND_FILE" ]; then
-            echo "::error::Không tìm thấy tệp gốc 'assetindexer' ở thư mục gốc repo! Hãy upload tệp nhị phân assetindexer gốc lên thư mục gốc repo."
+            echo "::error::Không tìm thấy tệp gốc bắt đầu bằng 'assetindexer' ở thư mục gốc repo!"
+            ls -la
             exit 1
           fi
 
@@ -39,6 +34,7 @@ jobs:
           fi
 
           cp -f "$FOUND_FILE" "$RUNNER_TEMP/assetindexer_bundled"
+          printf "%s" "$FOUND_FILE" > "$RUNNER_TEMP/assetindexer_orig_name"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -49,7 +45,15 @@ jobs:
           find . -maxdepth 3 -name "*.swift" -delete
           mkdir -p BuildSrc
 
+          ORIG_NAME=$(cat "$RUNNER_TEMP/assetindexer_orig_name")
+
           # 1. Core Binary Engine (UnityFS, SHA-1, Float32 Patcher, Atena, Tay Cột, Body & Hitbox)
+          cat << EOF > BuildSrc/BundledInfo.swift
+          enum BundledInfo {
+              static let defaultFileName = "$ORIG_NAME"
+          }
+          EOF
+
           cat << 'EOF' > BuildSrc/UnityFSEngine.swift
           import Foundation
           import CryptoKit
@@ -135,7 +139,7 @@ jobs:
               static func loadBundledDefault() -> (data: Data, name: String)? {
                   if let url = Bundle.main.url(forResource: "assetindexer", withExtension: nil),
                      let data = try? Data(contentsOf: url), !data.isEmpty {
-                      return (data, "assetindexer")
+                      return (data, BundledInfo.defaultFileName)
                   }
                   return nil
               }
@@ -476,7 +480,7 @@ jobs:
               }
 
               private func seedDefaultFileIfNeeded() {
-                  let defaultTarget = documentsDir.appendingPathComponent("assetindexer_goc")
+                  let defaultTarget = documentsDir.appendingPathComponent(BundledInfo.defaultFileName)
                   if !FileManager.default.fileExists(atPath: defaultTarget.path),
                      let bundled = UnityFSEngine.loadBundledDefault() {
                       try? bundled.data.write(to: defaultTarget, options: .atomic)
@@ -526,7 +530,7 @@ jobs:
           }
           EOF
 
-          # 3. Full Native SwiftUI App (Tự động nạp sẵn assetindexer gốc khi mở app)
+          # 3. Full Native SwiftUI App
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
           import UniformTypeIdentifiers
@@ -545,7 +549,7 @@ jobs:
               @StateObject private var vault = FileVaultManager()
 
               @State private var sourceData: Data?
-              @State private var sourceName: String = "assetindexer"
+              @State private var sourceName: String = BundledInfo.defaultFileName
               @State private var metadata: BundleMetadata?
               @State private var patchResult: PatchResult?
 
@@ -668,7 +672,7 @@ jobs:
                           ToolbarItem(placement: .navigationBarLeading) {
                               Button("Nạp lại gốc") {
                                   loadPrepackagedBundle()
-                                  alertMessage = "Đã khôi phục tệp assetindexer gốc đóng gói sẵn!"
+                                  alertMessage = "Đã khôi phục tệp gốc đóng gói sẵn!"
                               }
                               .font(.caption.bold())
                               .foregroundColor(.teal)
@@ -1021,8 +1025,8 @@ jobs:
                               ForEach(vault.savedFiles) { item in
                                   VStack(alignment: .leading, spacing: 8) {
                                       HStack {
-                                          Image(systemName: item.name == "assetindexer_goc" ? "lock.doc.fill" : "doc.fill")
-                                              .foregroundColor(item.name == "assetindexer_goc" ? .green : .teal)
+                                          Image(systemName: item.name == BundledInfo.defaultFileName ? "lock.doc.fill" : "doc.fill")
+                                              .foregroundColor(item.name == BundledInfo.defaultFileName ? .green : .teal)
                                           Text(item.name)
                                               .font(.subheadline.bold())
                                               .lineLimit(1)
@@ -1046,7 +1050,7 @@ jobs:
                                           Button {
                                               if let d = try? Data(contentsOf: item.url) {
                                                   exportDocument = BinaryExportDocument(data: d)
-                                                  sourceName = "assetindexer"
+                                                  sourceName = item.name
                                                   showingExporter = true
                                               }
                                           } label: {
@@ -1059,8 +1063,8 @@ jobs:
                                           Button {
                                               if let d = try? Data(contentsOf: item.url) {
                                                   sourceData = d
-                                                  sourceName = "assetindexer"
-                                                  metadata = UnityFSEngine.analyze(data: d, fileName: "assetindexer", isBundledDefault: item.name == "assetindexer_goc")
+                                                  sourceName = item.name
+                                                  metadata = UnityFSEngine.analyze(data: d, fileName: item.name, isBundledDefault: item.name == BundledInfo.defaultFileName)
                                                   alertMessage = "Đã nạp lại \(item.name) làm tệp nguồn!"
                                               }
                                           } label: {
@@ -1161,7 +1165,7 @@ jobs:
                   guard let src = sourceData else { return }
                   patchResult = UnityFSEngine.applyPatch(
                       source: src,
-                      fileName: "assetindexer",
+                      fileName: sourceName,
                       preset: selectedPreset,
                       posX: posX, posY: posY, posZ: posZ,
                       scaleX: scaleX, scaleY: scaleY, scaleZ: scaleZ,
@@ -1204,8 +1208,8 @@ jobs:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "29.1"
-                  CURRENT_PROJECT_VERSION: "2"
+                  MARKETING_VERSION: "29.2"
+                  CURRENT_PROJECT_VERSION: "3"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -1241,7 +1245,7 @@ jobs:
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
           rm -rf "$RUNNER_TEMP/Payload/TunUnityFS.app/_CodeSignature"
 
-          # Đóng gói thẳng tệp assetindexer gốc vào trong gói .app
+          # Đóng gói thẳng tệp gốc vào trong gói .app
           cp -f "$RUNNER_TEMP/assetindexer_bundled" "$RUNNER_TEMP/Payload/TunUnityFS.app/assetindexer"
 
           echo "=== Nội dung bên trong TunUnityFS.app ==="
