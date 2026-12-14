@@ -1,4 +1,4 @@
-name: Build TunUnityFS Native IPA (3D + Quick iOS Workflow)
+name: Build TunUnityFS Native IPA (Fast macOS-14)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-latest
+    runs-on: macos-14
 
     steps:
       - name: Checkout repository
@@ -33,8 +33,11 @@ jobs:
           cp -f "$FOUND_FILE" "$RUNNER_TEMP/assetindexer_bundled"
           printf "%s" "$FOUND_FILE" > "$RUNNER_TEMP/assetindexer_orig_name"
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Ensure XcodeGen Ready
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
 
       - name: Generate Pure Native SwiftUI + SceneKit 3D Project
         run: |
@@ -68,18 +71,6 @@ jobs:
 
               var id: Int { rawValue }
               var code: String { String(format: "%02d", rawValue) }
-
-              var shortTag: String {
-                  switch self {
-                  case .diTat: return "DT"
-                  case .aimDrag: return "DRAG"
-                  case .aimR8: return "R8"
-                  case .aimLock: return "LOCK"
-                  case .aimHead: return "HEAD"
-                  case .aimCanCheck: return "CHK"
-                  case .aimCustom: return "CUST"
-                  }
-              }
 
               var title: String {
                   switch self {
@@ -161,7 +152,6 @@ jobs:
                   return nil
               }
 
-              // Tạo mã cấu hình ngắn gọn để copy chia sẻ cho người khác
               static func encodeShareCode(
                   preset: AimPreset,
                   posX: Float, posY: Float, posZ: Float,
@@ -183,7 +173,6 @@ jobs:
                   return "TUN-\(preset.rawValue)-\(px),\(py),\(pz)-\(sx),\(sy),\(sz)-\(atena ? 1 : 0)\(handPillar ? 1 : 0)-\(al),\(at),\(bm),\(hm)"
               }
 
-              // Giải mã chuỗi cấu hình ngắn
               static func decodeShareCode(_ code: String) -> (
                   preset: AimPreset,
                   px: Float, py: Float, pz: Float,
@@ -741,7 +730,7 @@ jobs:
           }
           EOF
 
-          # 3. Local File Storage, Custom Profiles & Ready-to-Filza Package Export
+          # 3. Local File Storage, Custom Profiles & Share Sheet Manager
           cat << 'EOF' > BuildSrc/FileVaultManager.swift
           import Foundation
           import SwiftUI
@@ -780,7 +769,7 @@ jobs:
               @Published var savedFiles: [StoredFileItem] = []
               @Published var customProfiles: [CustomAimProfile] = []
 
-              private let profilesKey = "TunUnityFS.CustomProfiles.v2"
+              private let profilesKey = "TunUnityFS.CustomProfiles.v3"
 
               var documentsDir: URL {
                   FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -864,7 +853,7 @@ jobs:
           }
           EOF
 
-          # 4. Streamlined 2-Tab SwiftUI App (Aim & 3D + Kho & Chia Sẻ, Cảnh báo Ban, Giải thích, Share Code, Feedback Telegram)
+          # 4. Streamlined 2-Tab SwiftUI App
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
           import UniformTypeIdentifiers
@@ -904,7 +893,6 @@ jobs:
               @State private var bodyMultiplier: Float = 1.00
               @State private var hitboxMultiplier: Float = 1.00
 
-              // UI & iOS Workflow States
               @State private var showBanWarning: Bool = true
               @State private var showToolGuide: Bool = false
               @State private var pureBlackOLED: Bool = true
@@ -1002,15 +990,12 @@ jobs:
                       ZStack(alignment: .bottom) {
                           ScrollView {
                               VStack(spacing: 14) {
-                                  // 1. Cảnh báo Ban tài khoản 3 - 7 ngày / vĩnh viễn
                                   if showBanWarning {
                                       accountRiskWarningBanner
                                   }
 
-                                  // 2. Tệp gốc đã nạp sẵn
                                   activeSourceCard
 
-                                  // 3. Khung xương 3D quay 360° & tự quay ngang
                                   Skeleton3DPreviewCard(
                                       preset: selectedPreset,
                                       posX: posX,
@@ -1027,31 +1012,21 @@ jobs:
                                       pureBlackOLED: pureBlackOLED
                                   )
 
-                                  // 4. 7 Preset Aim
                                   presetGridCard
 
                                   if !vault.customProfiles.isEmpty {
                                       savedProfilesBar
                                   }
 
-                                  // 5. Tinh chỉnh tâm & quay góc 3D
                                   floatTuneCard
-
-                                  // 6. Tính năng mở rộng (Atena, Tay cột, Hitbox)
                                   extraFeaturesCard
-
-                                  // 7. Nhóm Tiện Ích Thao Tác Nhanh & Chia Sẻ (Mã cấu hình ngắn + Nền OLED)
                                   quickWorkflowCard
-
-                                  // 8. Giải thích công cụ chỉnh (Có thể mở rộng)
                                   toolExplanationCard
 
-                                  // 9. Kết quả sau khi tạo file
                                   if let res = patchResult {
                                       resultCard(res)
                                   }
 
-                                  // 10. Thẻ Admin tuan2319v & Feedback Telegram
                                   adminFeedbackCard
 
                                   Spacer().frame(height: 76)
@@ -1061,7 +1036,6 @@ jobs:
                           }
                           .background(appBgColor.ignoresSafeArea())
 
-                          // Thanh Nút Nổi Thao Tác 1 Tay (Sticky Bottom Bar)
                           stickyOneHandActionBar
                       }
                       .navigationTitle("TunUnityFS 3D")
@@ -1096,7 +1070,6 @@ jobs:
                   }
               }
 
-              // MARK: - CẢNH BÁO RỦI RO TÀI KHOẢN
               private var accountRiskWarningBanner: some View {
                   VStack(alignment: .leading, spacing: 8) {
                       HStack(alignment: .top, spacing: 10) {
@@ -1385,7 +1358,6 @@ jobs:
                   .cornerRadius(16)
               }
 
-              // MARK: - NHÓM 3: TIỆN ÍCH THAO TÁC NHANH & CHIA SẺ (iOS WORKFLOW)
               private var quickWorkflowCard: some View {
                   let currentShareCode = UnityFSEngine.encodeShareCode(
                       preset: selectedPreset,
@@ -1401,7 +1373,6 @@ jobs:
                           .font(.caption.bold())
                           .foregroundColor(.teal)
 
-                      // Mã cấu hình ngắn (Copy / Dán)
                       VStack(alignment: .leading, spacing: 6) {
                           Text("Mã cấu hình ngắn (gửi nhanh cho bạn bè):")
                               .font(.caption2)
@@ -1447,7 +1418,6 @@ jobs:
 
                       Divider().background(Color.white.opacity(0.1))
 
-                      // Giao diện Đen Tuyền OLED
                       Toggle(isOn: $pureBlackOLED) {
                           VStack(alignment: .leading, spacing: 2) {
                               Text("Giao diện Đen Tuyền OLED (#000000)")
@@ -1464,7 +1434,6 @@ jobs:
                   .cornerRadius(16)
               }
 
-              // MARK: - GIẢI THÍCH CHI TIẾT CÔNG CỤ CHỈNH
               private var toolExplanationCard: some View {
                   VStack(alignment: .leading, spacing: 10) {
                       Button {
@@ -1510,7 +1479,6 @@ jobs:
                   }
               }
 
-              // MARK: - THẺ FEEDBACK TELEGRAM & ADMIN tuan2319v
               private var adminFeedbackCard: some View {
                   VStack(alignment: .leading, spacing: 10) {
                       HStack {
@@ -1558,7 +1526,6 @@ jobs:
                   )
               }
 
-              // MARK: - THANH NÚT NỔI THAO TÁC 1 TAY (STICKY BOTTOM BAR)
               private var stickyOneHandActionBar: some View {
                   HStack(spacing: 10) {
                       Button {
@@ -1921,8 +1888,8 @@ jobs:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "31.0"
-                  CURRENT_PROJECT_VERSION: "5"
+                  MARKETING_VERSION: "31.1"
+                  CURRENT_PROJECT_VERSION: "6"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
