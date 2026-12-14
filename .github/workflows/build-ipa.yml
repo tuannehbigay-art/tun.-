@@ -32,7 +32,6 @@ jobs:
           if [ -z "$SCHEME" ]; then
             SCHEME="TunUnityFS"
           fi
-          echo "Building Scheme: $SCHEME"
 
           xcodebuild archive \
             -project TunUnityFS.xcodeproj \
@@ -46,7 +45,7 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             DEVELOPMENT_TEAM=""
 
-      - name: Package Unsigned IPA
+      - name: Package and Verify IPA Contents
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
           APP_PATH=$(find "$RUNNER_TEMP/TunUnityFS.xcarchive/Products/Applications" -name "*.app" | head -n 1)
@@ -54,7 +53,31 @@ jobs:
             echo "::error::Không tìm thấy file .app sau khi archive!"
             exit 1
           fi
+
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
+          DEST_APP=$(find "$RUNNER_TEMP/Payload" -name "*.app" | head -n 1)
+
+          # 1. Đảm bảo index.html luôn nằm trong gói .app (sửa lỗi trắng màn hình)
+          if [ -f "index.html" ] && [ ! -f "$DEST_APP/index.html" ]; then
+            cp -f index.html "$DEST_APP/"
+            echo "Đã bổ sung index.html vào gói .app"
+          fi
+
+          # 2. Đảm bảo Info.plist có đủ khóa bắt buộc để ESign / TrollStore cài không lỗi
+          PLIST="$DEST_APP/Info.plist"
+          if [ -f "$PLIST" ]; then
+            /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST" 2>/dev/null || true
+          fi
+
+          # 3. Xóa chữ ký rỗng cũ nếu có để tránh xung đột khi ký lại trên iPhone
+          rm -rf "$DEST_APP/_CodeSignature"
+
+          # In danh sách file bên trong .app để kiểm tra trong log
+          echo "=== Nội dung bên trong $DEST_APP ==="
+          ls -la "$DEST_APP"
+
           cd "$RUNNER_TEMP"
           zip -qry "$GITHUB_WORKSPACE/TunUnityFS.ipa" Payload
 
