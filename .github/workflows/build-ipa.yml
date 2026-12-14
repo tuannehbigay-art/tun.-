@@ -1,4 +1,4 @@
-name: Build TunUnityFS Native IPA (Fast macOS-14)
+name: Build TunUnityFS Native IPA (Fast macOS-15)
 
 on:
   push:
