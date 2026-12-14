@@ -1,4 +1,4 @@
-name: Build TunUnityFS IPA
+name: Build TunUnityFS Native IPA
 
 on:
   push:
@@ -13,119 +13,1154 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify index.html Exists & Is Complete
-        run: |
-          if [ ! -f "index.html" ]; then
-            echo "::error::Không tìm thấy index.html ở thư mục gốc repo!"
-            exit 1
-          fi
-          SIZE=$(wc -c < index.html | tr -d ' ')
-          echo "Kích thước index.html: ${SIZE} bytes"
-          if [ "$SIZE" -lt 10000 ]; then
-            echo "::error::File index.html quá nhỏ (${SIZE} bytes) — chưa dán đủ mã HTML!"
-            exit 1
-          fi
-          if ! grep -qi "</html>" index.html; then
-            echo "::error::File index.html bị thiếu thẻ đóng </html>!"
-            exit 1
-          fi
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Clean Old Files & Generate Fresh Project
+      - name: Generate Pure Native SwiftUI Project
         run: |
           rm -rf *.xcodeproj *.xcworkspace BuildSrc AppSrc AppResources
           find . -maxdepth 3 -name "*.swift" -delete
-
           mkdir -p BuildSrc
-          cp -f index.html BuildSrc/index.html
 
+          # 1. Core Binary Engine (UnityFS, SHA-1, Float32 Patcher, Atena, Body & Hitbox)
+          cat << 'EOF' > BuildSrc/UnityFSEngine.swift
+          import Foundation
+          import CryptoKit
+
+          enum AimPreset: Int, CaseIterable, Identifiable {
+              case diTat = 1
+              case aimDrag = 2
+              case aimR8 = 3
+              case aimLock = 4
+              case aimHead = 5
+              case aimCanCheck = 6
+              case aimCustom = 7
+
+              var id: Int { rawValue }
+
+              var code: String { String(format: "%02d", rawValue) }
+
+              var title: String {
+                  switch self {
+                  case .diTat: return "1 · DỊ TẬT"
+                  case .aimDrag: return "2 · AIMDRAG"
+                  case .aimR8: return "3 · AIM R8"
+                  case .aimLock: return "4 · AIMLOCK"
+                  case .aimHead: return "5 · AIMHEAD"
+                  case .aimCanCheck: return "6 · AIM CÂN CHECK"
+                  case .aimCustom: return "7 · AIM TUỲ CHỈNH"
+                  }
+              }
+
+              var subtitle: String {
+                  switch self {
+                  case .diTat: return "Tráo bone_Hips ⇄ bone_Neck (16B) + ghi Float32"
+                  case .aimDrag: return "Đầu dài hơn, dễ bắn tầm xa & vuốt đỉnh đầu"
+                  case .aimR8: return "Tâm kéo từ cổ lên đầu mượt chuẩn R8"
+                  case .aimLock: return "Mở rộng AABB 500.0, khoá vùng đầu ổn định"
+                  case .aimHead: return "Nâng bone_Head chuẩn IEEE-754 giao tranh"
+                  case .aimCanCheck: return "Vá tại chỗ 24B cân đối Nam & Nữ"
+                  case .aimCustom: return "Tuỳ chỉnh toàn diện 6 trục & lực kéo tâm"
+                  }
+              }
+
+              var defaults: (px: Float, py: Float, pz: Float, sx: Float, sy: Float, sz: Float) {
+                  switch self {
+                  case .diTat: return (-0.28, 0.0, 0.0, 1.48, 1.52, 1.48)
+                  case .aimDrag: return (-0.31, 0.0, -0.01, 1.56, 1.56, 1.56)
+                  case .aimR8: return (-0.385, -0.075, 0.0, 1.50, 1.50, 1.50)
+                  case .aimLock: return (-0.35, 0.0, 0.0, 1.56, 1.56, 1.00)
+                  case .aimHead: return (-0.30, -0.07, 0.0, 1.55, 1.55, 1.60)
+                  case .aimCanCheck: return (-0.30, 0.0, 0.0, 1.11, 1.00, 1.00)
+                  case .aimCustom: return (-0.32, 0.0, -0.01, 1.52, 1.55, 1.52)
+                  }
+              }
+          }
+
+          struct PatchChangeRow: Identifiable {
+              let id = UUID()
+              let offset: String
+              let field: String
+              let beforeVal: String
+              let afterVal: String
+          }
+
+          struct BundleMetadata {
+              let fileName: String
+              let fileSize: Int
+              let isUnityFS: Bool
+              let formatVersion: UInt32
+              let unityRevision: String
+              let sha1Base64: String
+              let buildEdition: String
+              let boneCountFound: Int
+          }
+
+          struct PatchResult {
+              let outputData: Data
+              let fileName: String
+              let changedBytesCount: Int
+              let changes: [PatchChangeRow]
+              let summary: String
+          }
+
+          final class UnityFSEngine {
+              static func analyze(data: Data, fileName: String) -> BundleMetadata {
+                  let bytes = [UInt8](data)
+                  let isUnityFS = bytes.count >= 8 && String(bytes: bytes[0..<7], encoding: .ascii) == "UnityFS"
+                  var fmt: UInt32 = 0
+                  var rev = "N/A"
+
+                  if isUnityFS && bytes.count >= 28 {
+                      fmt = UInt32(bytes[8]) << 24 | UInt32(bytes[9]) << 16 | UInt32(bytes[10]) << 8 | UInt32(bytes[11])
+                      var idx = 12
+                      // skip unityVersion string
+                      while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+                      idx += 1
+                      let revStart = idx
+                      while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
+                      if revStart < idx {
+                          rev = String(bytes: bytes[revStart..<idx], encoding: .ascii) ?? "Unknown"
+                      }
+                  }
+
+                  let digest = Insecure.SHA1.hash(data: data)
+                  let sha1Str = Data(digest).base64EncodedString()
+
+                  let edition: String
+                  if data.count == 46096 {
+                      edition = "Free Fire Thường (46,096 B)"
+                  } else if data.count == 46640 {
+                      edition = "Free Fire Max (46,640 B)"
+                  } else {
+                      edition = isUnityFS ? "UnityFS Tuỳ biến (\(data.count) B)" : "Tệp nhị phân thô"
+                  }
+
+                  let boneHits = findAllBoneEntries(in: data).count
+
+                  return BundleMetadata(
+                      fileName: fileName,
+                      fileSize: data.count,
+                      isUnityFS: isUnityFS,
+                      formatVersion: fmt,
+                      unityRevision: rev,
+                      sha1Base64: sha1Str,
+                      buildEdition: edition,
+                      boneCountFound: boneHits
+                  )
+              }
+
+              private struct BoneEntry {
+                  let name: String
+                  let nameOffset: Int
+                  let posOffset: Int
+                  let rotOffset: Int
+                  let scaleOffset: Int
+              }
+
+              private static func findAllBoneEntries(in data: Data) -> [BoneEntry] {
+                  let count = data.count
+                  guard count > 64 else { return [] }
+                  var entries: [BoneEntry] = []
+
+                  data.withUnsafeBytes { raw in
+                      guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                      var pos = 44
+                      while pos < count - 4 {
+                          let strLen = Int(Int32(littleEndian: raw.loadUnaligned(fromByteOffset: pos - 4, as: Int32.self)))
+                          if strLen >= 4 && strLen <= 48 && pos + strLen <= count {
+                              var validAscii = true
+                              for k in 0..<strLen {
+                                  let ch = base[pos + k]
+                                  if ch < 32 || ch > 126 {
+                                      validAscii = false
+                                      break
+                                  }
+                              }
+                              if validAscii {
+                                  let slice = Data(bytes: base + pos, count: strLen)
+                                  if let str = String(data: slice, encoding: .ascii),
+                                     (str.hasPrefix("bone_") || str.contains("Arm") || str.contains("Leg") || str.contains("Head") || str.contains("Spine") || str.contains("Hips")) {
+                                      entries.append(BoneEntry(
+                                          name: str,
+                                          nameOffset: pos,
+                                          posOffset: pos - 44,
+                                          rotOffset: pos - 32,
+                                          scaleOffset: pos - 16
+                                      ))
+                                      pos += strLen
+                                      continue
+                                  }
+                              }
+                          }
+                          pos += 1
+                      }
+                  }
+                  return entries
+              }
+
+              private static func readFloat32(_ data: Data, at offset: Int) -> Float {
+                  guard offset >= 0 && offset + 4 <= data.count else { return 0 }
+                  return data.withUnsafeBytes { raw in
+                      let bits = raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+                      return Float(bitPattern: UInt32(littleEndian: bits))
+                  }
+              }
+
+              private static func writeFloat32(_ value: Float, into data: inout Data, at offset: Int) {
+                  guard offset >= 0 && offset + 4 <= data.count else { return }
+                  var le = value.bitPattern.littleEndian
+                  withUnsafeBytes(of: &le) { ptr in
+                      data.replaceSubrange(offset..<(offset + 4), with: ptr)
+                  }
+              }
+
+              static func applyPatch(
+                  source: Data,
+                  fileName: String,
+                  preset: AimPreset,
+                  posX: Float, posY: Float, posZ: Float,
+                  scaleX: Float, scaleY: Float, scaleZ: Float,
+                  atenaEnabled: Bool,
+                  handPillarEnabled: Bool,
+                  armLength: Float,
+                  armThickness: Float,
+                  bodyMultiplier: Float,
+                  hitboxMultiplier: Float
+              ) -> PatchResult {
+                  var out = source
+                  var rows: [PatchChangeRow] = []
+                  let bones = findAllBoneEntries(in: out)
+
+                  // 1. Preset 1: Swap bone_Hips <-> bone_Neck in-place (9 bytes)
+                  if preset == .diTat {
+                      let hipsBytes = Array("bone_Hips".utf8)
+                      let neckBytes = Array("bone_Neck".utf8)
+                      var swapCount = 0
+                      for b in bones {
+                          if b.name == "bone_Hips" && b.nameOffset + 9 <= out.count {
+                              out.replaceSubrange(b.nameOffset..<(b.nameOffset + 9), with: neckBytes)
+                              rows.append(PatchChangeRow(
+                                  offset: String(format: "0x%06X", b.nameOffset),
+                                  field: "Swap xương",
+                                  beforeVal: "bone_Hips",
+                                  afterVal: "bone_Neck"
+                              ))
+                              swapCount += 1
+                          } else if b.name == "bone_Neck" && b.nameOffset + 9 <= out.count {
+                              out.replaceSubrange(b.nameOffset..<(b.nameOffset + 9), with: hipsBytes)
+                              rows.append(PatchChangeRow(
+                                  offset: String(format: "0x%06X", b.nameOffset),
+                                  field: "Swap xương",
+                                  beforeVal: "bone_Neck",
+                                  afterVal: "bone_Hips"
+                              ))
+                              swapCount += 1
+                          }
+                      }
+                      if swapCount == 0 {
+                          rows.append(PatchChangeRow(offset: "—", field: "Lưu ý", beforeVal: "0 cặp Hips/Neck", afterVal: "Áp dụng Float32"))
+                      }
+                  }
+
+                  // 2. Patch bone_Head & auxiliary spine backpack bones
+                  var headPatched = 0
+                  for b in bones {
+                      let low = b.name.lowercased()
+                      if low == "bone_head" || low.contains("spine_backpack") {
+                          let oldPx = readFloat32(out, at: b.posOffset)
+                          let oldSx = readFloat32(out, at: b.scaleOffset)
+
+                          writeFloat32(posX, into: &out, at: b.posOffset)
+                          writeFloat32(posY, into: &out, at: b.posOffset + 4)
+                          writeFloat32(posZ, into: &out, at: b.posOffset + 8)
+
+                          let signX: Float = oldSx < 0 ? -1.0 : 1.0
+                          writeFloat32(signX * scaleX, into: &out, at: b.scaleOffset)
+                          writeFloat32(scaleY, into: &out, at: b.scaleOffset + 4)
+                          writeFloat32(scaleZ, into: &out, at: b.scaleOffset + 8)
+
+                          if low.contains("spine_backpack") && b.name.count >= 9 {
+                              var padded = [UInt8](repeating: 0, count: b.name.count)
+                              let headAscii = Array("bone_Head".utf8)
+                              for i in 0..<min(padded.count, headAscii.count) { padded[i] = headAscii[i] }
+                              out.replaceSubrange(b.nameOffset..<(b.nameOffset + b.name.count), with: padded)
+                          }
+
+                          rows.append(PatchChangeRow(
+                              offset: String(format: "0x%06X", b.posOffset),
+                              field: "\(b.name) (Pos/Scale)",
+                              beforeVal: String(format: "x:%.2f · sc:%.2f", oldPx, oldSx),
+                              afterVal: String(format: "x:%.2f · sc:(%.2f,%.2f,%.2f)", posX, scaleX, scaleY, scaleZ)
+                          ))
+                          headPatched += 1
+                      }
+                  }
+
+                  // 3. Tay cột (Arm / ForeArm / Hand)
+                  if handPillarEnabled {
+                      var armCount = 0
+                      for b in bones {
+                          let low = b.name.lowercased()
+                          if low.contains("arm") || low.contains("hand") {
+                              let curX = readFloat32(out, at: b.scaleOffset)
+                              let curY = readFloat32(out, at: b.scaleOffset + 4)
+                              let curZ = readFloat32(out, at: b.scaleOffset + 8)
+                              let sx: Float = curX < 0 ? -1 : 1
+                              let sy: Float = curY < 0 ? -1 : 1
+                              let sz: Float = curZ < 0 ? -1 : 1
+                              writeFloat32(sx * armLength, into: &out, at: b.scaleOffset)
+                              writeFloat32(sy * armThickness, into: &out, at: b.scaleOffset + 4)
+                              writeFloat32(sz * armThickness, into: &out, at: b.scaleOffset + 8)
+                              armCount += 1
+                          }
+                      }
+                      if armCount > 0 {
+                          rows.append(PatchChangeRow(
+                              offset: "ArmRig",
+                              field: "Tay cột (\(armCount) xương)",
+                              beforeVal: "1.00×",
+                              afterVal: String(format: "Dài %.2f× · Dày %.2f×", armLength, armThickness)
+                          ))
+                      }
+                  }
+
+                  // 4. Tỉ lệ cơ thể (Body / Leg)
+                  if abs(bodyMultiplier - 1.0) >= 0.01 {
+                      var bodyCount = 0
+                      for b in bones {
+                          let low = b.name.lowercased()
+                          if (low.contains("spine") || low.contains("chest") || low.contains("leg") || low.contains("foot")) && !low.contains("backpack") {
+                              let curX = readFloat32(out, at: b.scaleOffset)
+                              let curY = readFloat32(out, at: b.scaleOffset + 4)
+                              let curZ = readFloat32(out, at: b.scaleOffset + 8)
+                              if abs(curX) > 0.01 && abs(curX) < 10 {
+                                  writeFloat32(curX * bodyMultiplier, into: &out, at: b.scaleOffset)
+                                  writeFloat32(curY * bodyMultiplier, into: &out, at: b.scaleOffset + 4)
+                                  writeFloat32(curZ * bodyMultiplier, into: &out, at: b.scaleOffset + 8)
+                                  bodyCount += 1
+                              }
+                          }
+                      }
+                      if bodyCount > 0 {
+                          rows.append(PatchChangeRow(
+                              offset: "BodyRig",
+                              field: "Tỉ lệ cơ thể (\(bodyCount) xương)",
+                              beforeVal: "1.00×",
+                              afterVal: String(format: "Nhân ×%.2f", bodyMultiplier)
+                          ))
+                      }
+                  }
+
+                  // 5. Hitbox / AABB Multiplier
+                  if abs(hitboxMultiplier - 1.0) >= 0.01 {
+                      let hbVal: Float = 500.0 * hitboxMultiplier
+                      let targets = [0x000064FC, 0x000098E8]
+                      for addr in targets where addr + 4 <= out.count {
+                          let oldV = readFloat32(out, at: addr)
+                          writeFloat32(hbVal, into: &out, at: addr)
+                          rows.append(PatchChangeRow(
+                              offset: String(format: "0x%08X", addr),
+                              field: "AABB Extent Hitbox",
+                              beforeVal: String(format: "%.2f", oldV),
+                              afterVal: String(format: "%.2f (×%.2f)", hbVal, hitboxMultiplier)
+                          ))
+                      }
+                  }
+
+                  // 6. Atena (00 00 FA 43 = 500.0f)
+                  if atenaEnabled {
+                      let atenaBytes: [UInt8] = [0x00, 0x00, 0xFA, 0x43]
+                      for addr in [0x000064FC, 0x000098E8] where addr + 4 <= out.count {
+                          let oldHex = out[addr..<(addr + 4)].map { String(format: "%02X", $0) }.joined(separator: " ")
+                          out.replaceSubrange(addr..<(addr + 4), with: atenaBytes)
+                          rows.append(PatchChangeRow(
+                              offset: String(format: "0x%08X", addr),
+                              field: "Atena m_LocalAABB",
+                              beforeVal: oldHex,
+                              afterVal: "00 00 FA 43"
+                          ))
+                      }
+                  }
+
+                  var diffCount = 0
+                  for i in 0..<min(source.count, out.count) {
+                      if source[i] != out[i] { diffCount += 1 }
+                  }
+
+                  let note = "Hoàn tất \(preset.title) · \(headPatched) xương đầu · đổi \(diffCount) byte (giữ nguyên \(out.count) B)"
+                  return PatchResult(
+                      outputData: out,
+                      fileName: fileName,
+                      changedBytesCount: diffCount,
+                      changes: rows,
+                      summary: note
+                  )
+              }
+          }
+          EOF
+
+          # 2. Local File Storage & Share Sheet Manager
+          cat << 'EOF' > BuildSrc/FileVaultManager.swift
+          import Foundation
+          import SwiftUI
+          import UniformTypeIdentifiers
+
+          struct StoredFileItem: Identifiable, Hashable {
+              let id = UUID()
+              let url: URL
+              let name: String
+              let size: Int
+              let modifiedDate: Date
+          }
+
+          struct BinaryExportDocument: FileDocument {
+              static var readableContentTypes: [UTType] { [.data, .item] }
+              var data: Data
+
+              init(data: Data) {
+                  self.data = data
+              }
+
+              init(configuration: ReadConfiguration) throws {
+                  self.data = configuration.file.regularFileContents ?? Data()
+              }
+
+              func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+                  return FileWrapper(regularFileWithContents: data)
+              }
+          }
+
+          struct ActivityShareSheet: UIViewControllerRepresentable {
+              let items: [Any]
+
+              func makeUIViewController(context: Context) -> UIActivityViewController {
+                  let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                  return vc
+              }
+
+              func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+          }
+
+          final class FileVaultManager: ObservableObject {
+              @Published var savedFiles: [StoredFileItem] = []
+
+              var documentsDir: URL {
+                  FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+              }
+
+              init() {
+                  refreshVault()
+              }
+
+              func refreshVault() {
+                  let fm = FileManager.default
+                  guard let urls = try? fm.contentsOfDirectory(
+                      at: documentsDir,
+                      includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                      options: [.skipsHiddenFiles]
+                  ) else {
+                      savedFiles = []
+                      return
+                  }
+
+                  savedFiles = urls.compactMap { url in
+                      let res = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey])
+                      if res?.isDirectory == true { return nil }
+                      return StoredFileItem(
+                          url: url,
+                          name: url.lastPathComponent,
+                          size: res?.fileSize ?? 0,
+                          modifiedDate: res?.contentModificationDate ?? Date()
+                      )
+                  }.sorted { $0.modifiedDate > $1.modifiedDate }
+              }
+
+              func saveToAppDocuments(data: Data, fileName: String) throws -> URL {
+                  let targetURL = documentsDir.appendingPathComponent(fileName)
+                  try data.write(to: targetURL, options: .atomic)
+                  refreshVault()
+                  return targetURL
+              }
+
+              func createTempShareURL(data: Data, fileName: String) throws -> URL {
+                  let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+                  try data.write(to: tmpURL, options: .atomic)
+                  return tmpURL
+              }
+
+              func deleteFile(_ item: StoredFileItem) {
+                  try? FileManager.default.removeItem(at: item.url)
+                  refreshVault()
+              }
+          }
+          EOF
+
+          # 3. Full Native SwiftUI Application UI (Tabs: Công cụ Aim, Kho tệp & Chia sẻ, Phân tích Hex)
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
-          import WebKit
           import UniformTypeIdentifiers
 
           @main
           struct TunUnityFSApp: App {
               var body: some Scene {
                   WindowGroup {
-                      WebContainerView()
-                          .ignoresSafeArea(.container, edges: .bottom)
+                      MainTabView()
+                          .preferredColorScheme(.dark)
                   }
               }
           }
 
-          struct WebContainerView: UIViewControllerRepresentable {
-              func makeUIViewController(context: Context) -> WebViewController {
-                  return WebViewController()
-              }
-              func updateUIViewController(_ uiViewController: WebViewController, context: Context) {}
-          }
+          struct MainTabView: View {
+              @StateObject private var vault = FileVaultManager()
 
-          class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDelegate, UIDocumentPickerDelegate {
-              var webView: WKWebView!
+              @State private var sourceData: Data?
+              @State private var sourceName: String = ""
+              @State private var metadata: BundleMetadata?
+              @State private var patchResult: PatchResult?
 
-              override func viewDidLoad() {
-                  super.viewDidLoad()
-                  let bgColor = UIColor(red: 9/255, green: 13/255, blue: 22/255, alpha: 1)
-                  view.backgroundColor = bgColor
+              @State private var selectedPreset: AimPreset = .aimCustom
+              @State private var posX: Float = -0.32
+              @State private var posY: Float = 0.0
+              @State private var posZ: Float = -0.01
+              @State private var scaleX: Float = 1.52
+              @State private var scaleY: Float = 1.55
+              @State private var scaleZ: Float = 1.52
 
-                  let config = WKWebViewConfiguration()
-                  config.allowsInlineMediaPlayback = true
-                  config.websiteDataStore = .nonPersistent()
-                  config.userContentController.add(self, name: "saveFile")
+              @State private var atenaEnabled: Bool = false
+              @State private var handPillarEnabled: Bool = false
+              @State private var armLength: Float = 1.85
+              @State private var armThickness: Float = 1.45
+              @State private var bodyMultiplier: Float = 1.00
+              @State private var hitboxMultiplier: Float = 1.00
 
-                  webView = WKWebView(frame: view.bounds, configuration: config)
-                  webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                  webView.uiDelegate = self
-                  webView.isOpaque = false
-                  webView.backgroundColor = bgColor
-                  webView.scrollView.backgroundColor = bgColor
-                  view.addSubview(webView)
+              @State private var showingImporter = false
+              @State private var showingExporter = false
+              @State private var exportDocument: BinaryExportDocument?
+              @State private var shareURL: URL?
+              @State private var showingShareSheet = false
+              @State private var alertMessage: String?
 
-                  loadBundledHTML()
-              }
+              var body: some View {
+                  TabView {
+                      editorTab
+                          .tabItem {
+                              Label("Công cụ Aim", systemImage: "scope")
+                          }
 
-              private func loadBundledHTML() {
-                  let url = Bundle.main.url(forResource: "index", withExtension: "html")
-                      ?? Bundle.main.urls(forResourcesWithExtension: "html", subdirectory: nil)?.first
+                      vaultTab
+                          .tabItem {
+                              Label("Kho tệp & Chia sẻ", systemImage: "folder.badge.gearshape")
+                          }
 
-                  if let htmlURL = url,
-                     let html = try? String(contentsOf: htmlURL, encoding: .utf8),
-                     !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                      webView.loadHTMLString(html, baseURL: htmlURL.deletingLastPathComponent())
-                  } else {
-                      let files = (try? FileManager.default.contentsOfDirectory(atPath: Bundle.main.bundlePath))?.joined(separator: ", ") ?? "none"
-                      webView.loadHTMLString("""
-                      <html><body style="background:#090D16;color:#F87171;font-family:-apple-system;padding:24px;">
-                      <h3>Bundle thiếu index.html</h3>
-                      <p style="color:#94A3B8;font-size:13px;">Files: \(files)</p>
-                      </body></html>
-                      """, baseURL: nil)
+                      inspectorTab
+                          .tabItem {
+                              Label("Phân tích & Hex", systemImage: "cpu")
+                          }
+                  }
+                  .tint(Color(red: 0.18, green: 0.83, blue: 0.75))
+                  .fileImporter(
+                      isPresented: $showingImporter,
+                      allowedContentTypes: [.item, .data],
+                      allowsMultipleSelection: false
+                  ) { result in
+                      handleFileImport(result)
+                  }
+                  .fileExporter(
+                      isPresented: $showingExporter,
+                      document: exportDocument,
+                      contentType: .data,
+                      defaultFilename: patchResult?.fileName ?? (sourceName.isEmpty ? "assetindexer" : sourceName)
+                  ) { result in
+                      switch result {
+                      case .success(let url):
+                          alertMessage = "Đã lưu thành công ra Tệp (Files):\n\(url.lastPathComponent)"
+                      case .failure(let err):
+                          alertMessage = "Lỗi lưu tệp: \(err.localizedDescription)"
+                      }
+                  }
+                  .sheet(isPresented: $showingShareSheet) {
+                      if let url = shareURL {
+                          ActivityShareSheet(items: [url])
+                      }
+                  }
+                  .alert("Thông báo", isPresented: Binding(
+                      get: { alertMessage != nil },
+                      set: { if !$0 { alertMessage = nil } }
+                  )) {
+                      Button("Đóng", role: .cancel) {}
+                  } message: {
+                      Text(alertMessage ?? "")
                   }
               }
 
-              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                  guard message.name == "saveFile",
-                        let dict = message.body as? [String: Any],
-                        let name = dict["name"] as? String,
-                        let b64 = dict["b64"] as? String,
-                        let data = Data(base64Encoded: b64) else { return }
+              // MARK: - TAB 1: CÔNG CỤ AIM & CHỈNH SỬA
+              private var editorTab: some View {
+                  NavigationView {
+                      ScrollView {
+                          VStack(spacing: 14) {
+                              filePickerCard
 
-                  let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-                  do {
-                      try data.write(to: tmpURL, options: .atomic)
-                      let picker = UIDocumentPickerViewController(forExporting: [tmpURL], asCopy: true)
-                      picker.delegate = self
-                      present(picker, animated: true)
-                  } catch {
-                      print("Export error: \(error)")
+                              if let meta = metadata {
+                                  fileSummaryCard(meta)
+                              }
+
+                              presetGridCard
+
+                              floatTuneCard
+
+                              extraFeaturesCard
+
+                              actionButtonsCard
+
+                              if let res = patchResult {
+                                  resultCard(res)
+                              }
+                          }
+                          .padding(.horizontal, 14)
+                          .padding(.vertical, 10)
+                      }
+                      .background(Color(red: 0.035, green: 0.051, blue: 0.086).ignoresSafeArea())
+                      .navigationTitle("TunUnityFS Native")
+                      .navigationBarTitleDisplayMode(.inline)
+                      .toolbar {
+                          ToolbarItem(placement: .navigationBarTrailing) {
+                              Button {
+                                  showingImporter = true
+                              } label: {
+                                  Image(systemName: "doc.badge.plus")
+                              }
+                          }
+                      }
                   }
+              }
+
+              private var filePickerCard: some View {
+                  Button {
+                      showingImporter = true
+                  } label: {
+                      HStack(spacing: 12) {
+                          ZStack {
+                              RoundedRectangle(cornerRadius: 12)
+                                  .fill(Color.teal.opacity(0.18))
+                                  .frame(width: 44, height: 44)
+                              Image(systemName: sourceData == nil ? "folder.fill.badge.plus" : "checkmark.seal.fill")
+                                  .font(.title3)
+                                  .foregroundColor(.teal)
+                          }
+                          VStack(alignment: .leading, spacing: 3) {
+                              Text(sourceName.isEmpty ? "Chọn tệp assetindexer" : sourceName)
+                                  .font(.headline)
+                                  .foregroundColor(.white)
+                                  .lineLimit(1)
+                              Text(sourceData == nil
+                                   ? "Chạm để nạp từ ứng dụng Tệp (Files) / Filza"
+                                   : "\(sourceData!.count) byte · Chạm để đổi tệp khác")
+                                  .font(.caption)
+                                  .foregroundColor(.gray)
+                          }
+                          Spacer()
+                          Image(systemName: "chevron.right")
+                              .foregroundColor(.teal)
+                      }
+                      .padding(14)
+                      .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                      .cornerRadius(16)
+                      .overlay(
+                          RoundedRectangle(cornerRadius: 16)
+                              .stroke(sourceData == nil ? Color.teal.opacity(0.35) : Color.green.opacity(0.6), lineWidth: 1.2)
+                      )
+                  }
+              }
+
+              private func fileSummaryCard(_ meta: BundleMetadata) -> some View {
+                  VStack(alignment: .leading, spacing: 8) {
+                      HStack {
+                          Label("THÔNG TIN TỆP NGUỒN", systemImage: "doc.text.magnifyingglass")
+                              .font(.caption.bold())
+                              .foregroundColor(.teal)
+                          Spacer()
+                          Text(meta.isUnityFS ? "UnityFS v\(meta.formatVersion)" : "Raw Binary")
+                              .font(.caption2.monospaced())
+                              .padding(.horizontal, 8)
+                              .padding(.vertical, 3)
+                              .background(Color.teal.opacity(0.15))
+                              .cornerRadius(6)
+                              .foregroundColor(.teal)
+                      }
+                      Divider().background(Color.white.opacity(0.1))
+                      infoRow("Phiên bản", meta.buildEdition)
+                      infoRow("Số xương quét được", "\(meta.boneCountFound) bone entries")
+                      infoRow("SHA-1", String(meta.sha1Base64.prefix(20)) + "…")
+                  }
+                  .padding(14)
+                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .cornerRadius(16)
+              }
+
+              private func infoRow(_ k: String, _ v: String) -> some View {
+                  HStack {
+                      Text(k).font(.caption).foregroundColor(.gray)
+                      Spacer()
+                      Text(v).font(.caption.monospaced()).foregroundColor(.white)
+                  }
+              }
+
+              private var presetGridCard: some View {
+                  VStack(alignment: .leading, spacing: 10) {
+                      Text("CHẾ ĐỘ AIM (7 PRESET)")
+                          .font(.caption.bold())
+                          .foregroundColor(.gray)
+
+                      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                          ForEach(AimPreset.allCases) { preset in
+                              let isSelected = selectedPreset == preset
+                              Button {
+                                  selectedPreset = preset
+                                  let d = preset.defaults
+                                  posX = d.px; posY = d.py; posZ = d.pz
+                                  scaleX = d.sx; scaleY = d.sy; scaleZ = d.sz
+                              } label: {
+                                  VStack(alignment: .leading, spacing: 6) {
+                                      HStack {
+                                          Text(preset.code)
+                                              .font(.caption2.monospaced().bold())
+                                              .padding(.horizontal, 7)
+                                              .padding(.vertical, 3)
+                                              .background(isSelected ? Color.teal : Color.cyan.opacity(0.15))
+                                              .foregroundColor(isSelected ? .black : .cyan)
+                                              .cornerRadius(6)
+                                          Spacer()
+                                          if isSelected {
+                                              Image(systemName: "checkmark.circle.fill")
+                                                  .foregroundColor(.teal)
+                                          }
+                                      }
+                                      Text(preset.title)
+                                          .font(.subheadline.bold())
+                                          .foregroundColor(.white)
+                                      Text(preset.subtitle)
+                                          .font(.caption2)
+                                          .foregroundColor(.gray)
+                                          .lineLimit(2)
+                                          .multilineTextAlignment(.leading)
+                                  }
+                                  .padding(11)
+                                  .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+                                  .background(Color(red: 0.078, green: 0.115, blue: 0.188))
+                                  .cornerRadius(14)
+                                  .overlay(
+                                      RoundedRectangle(cornerRadius: 14)
+                                          .stroke(isSelected ? Color.teal : Color.white.opacity(0.08), lineWidth: isSelected ? 1.6 : 1)
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private var floatTuneCard: some View {
+                  VStack(alignment: .leading, spacing: 12) {
+                      HStack {
+                          Text("TINH CHỈNH TOẠ ĐỘ FLOAT32")
+                              .font(.caption.bold())
+                              .foregroundColor(.teal)
+                          Spacer()
+                          Button("Mặc định") {
+                              let d = selectedPreset.defaults
+                              posX = d.px; posY = d.py; posZ = d.pz
+                              scaleX = d.sx; scaleY = d.sy; scaleZ = d.sz
+                          }
+                          .font(.caption.bold())
+                          .foregroundColor(.cyan)
+                      }
+
+                      // Quick Nudge Buttons
+                      HStack(spacing: 8) {
+                          Button("↑ Nhẹ tâm (-0.025)") { posX -= 0.025 }
+                              .buttonStyle(.bordered)
+                              .tint(.teal)
+                              .font(.caption.bold())
+                          Button("↓ Đầm tâm (+0.025)") { posX += 0.025 }
+                              .buttonStyle(.bordered)
+                              .tint(.orange)
+                              .font(.caption.bold())
+                      }
+
+                      sliderRow("Lên / Xuống (pos.x)", value: $posX, range: -0.60...0.10, step: 0.005)
+                      sliderRow("Dài đầu (scale.x)", value: $scaleX, range: 0.80...3.00, step: 0.02)
+                      sliderRow("Ngang đầu (scale.y)", value: $scaleY, range: 0.80...3.00, step: 0.02)
+                      sliderRow("Dày trước/sau (scale.z)", value: $scaleZ, range: 0.80...3.00, step: 0.02)
+                  }
+                  .padding(14)
+                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .cornerRadius(16)
+              }
+
+              private var extraFeaturesCard: some View {
+                  VStack(alignment: .leading, spacing: 12) {
+                      Text("TÍNH NĂNG MỞ RỘNG (ATENA · TAY CỘT · HITBOX)")
+                          .font(.caption.bold())
+                          .foregroundColor(.teal)
+
+                      Toggle(isOn: $atenaEnabled) {
+                          VStack(alignment: .leading, spacing: 2) {
+                              Text("Atena (m_LocalAABB 500.0)")
+                                  .font(.subheadline.bold())
+                              Text("Ghi trực tiếp hex 00 00 FA 43 định vị mục tiêu")
+                                  .font(.caption2)
+                                  .foregroundColor(.gray)
+                          }
+                      }
+                      .tint(.teal)
+
+                      Divider().background(Color.white.opacity(0.1))
+
+                      Toggle(isOn: $handPillarEnabled) {
+                          VStack(alignment: .leading, spacing: 2) {
+                              Text("Chế độ Tay Cột (Arm / ForeArm / Hand)")
+                                  .font(.subheadline.bold())
+                              Text("Kéo dài & tăng độ dày xương cánh tay")
+                                  .font(.caption2)
+                                  .foregroundColor(.gray)
+                          }
+                      }
+                      .tint(.teal)
+
+                      if handPillarEnabled {
+                          sliderRow("Độ dài Tay Cột", value: $armLength, range: 1.00...4.00, step: 0.05)
+                          sliderRow("Độ dày Tay Cột", value: $armThickness, range: 1.00...3.50, step: 0.05)
+                      }
+
+                      Divider().background(Color.white.opacity(0.1))
+
+                      sliderRow("Tỉ lệ Cơ thể (Body / Leg)", value: $bodyMultiplier, range: 0.50...3.00, step: 0.05)
+                      sliderRow("Tăng Hitbox Tuỳ Chỉnh", value: $hitboxMultiplier, range: 0.50...4.00, step: 0.05)
+                  }
+                  .padding(14)
+                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .cornerRadius(16)
+              }
+
+              private var actionButtonsCard: some View {
+                  VStack(spacing: 10) {
+                      Button {
+                          runPatch()
+                      } label: {
+                          HStack {
+                              Image(systemName: "wand.and.stars")
+                              Text("Tạo file đã chỉnh sửa")
+                                  .fontWeight(.bold)
+                          }
+                          .frame(maxWidth: .infinity)
+                          .padding(.vertical, 14)
+                          .background(
+                              LinearGradient(colors: [.green, .cyan], startPoint: .leading, endPoint: .trailing)
+                          )
+                          .foregroundColor(.black)
+                          .cornerRadius(14)
+                      }
+                      .disabled(sourceData == nil)
+                      .opacity(sourceData == nil ? 0.45 : 1.0)
+                  }
+              }
+
+              private func resultCard(_ res: PatchResult) -> some View {
+                  VStack(alignment: .leading, spacing: 12) {
+                      HStack {
+                          Image(systemName: "checkmark.circle.fill")
+                              .foregroundColor(.green)
+                          Text(res.summary)
+                              .font(.caption.bold())
+                              .foregroundColor(.green)
+                      }
+
+                      // 3 Nút Lưu & Chia sẻ Native iOS
+                      HStack(spacing: 8) {
+                          Button {
+                              exportDocument = BinaryExportDocument(data: res.outputData)
+                              showingExporter = true
+                          } label: {
+                              Label("Lưu ra Tệp", systemImage: "square.and.arrow.down")
+                                  .font(.caption.bold())
+                                  .frame(maxWidth: .infinity)
+                                  .padding(.vertical, 11)
+                                  .background(Color.teal)
+                                  .foregroundColor(.black)
+                                  .cornerRadius(11)
+                          }
+
+                          Button {
+                              do {
+                                  let url = try vault.saveToAppDocuments(data: res.outputData, fileName: res.fileName)
+                                  alertMessage = "Đã lưu vào Kho ứng dụng:\n\(url.lastPathComponent)\n(Mở ứng dụng Tệp -> Trên iPhone của tôi -> TunUnityFS)"
+                              } catch {
+                                  alertMessage = "Lỗi lưu kho: \(error.localizedDescription)"
+                              }
+                          } label: {
+                              Label("Lưu vào Kho", systemImage: "internaldrive")
+                                  .font(.caption.bold())
+                                  .frame(maxWidth: .infinity)
+                                  .padding(.vertical, 11)
+                                  .background(Color.blue.opacity(0.25))
+                                  .foregroundColor(.cyan)
+                                  .cornerRadius(11)
+                                  .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.cyan.opacity(0.5), lineWidth: 1))
+                          }
+
+                          Button {
+                              do {
+                                  shareURL = try vault.createTempShareURL(data: res.outputData, fileName: res.fileName)
+                                  showingShareSheet = true
+                              } catch {
+                                  alertMessage = "Lỗi chia sẻ: \(error.localizedDescription)"
+                              }
+                          } label: {
+                              Label("Chia sẻ", systemImage: "square.and.arrow.up")
+                                  .font(.caption.bold())
+                                  .frame(maxWidth: .infinity)
+                                  .padding(.vertical, 11)
+                                  .background(Color.purple.opacity(0.25))
+                                  .foregroundColor(.purple)
+                                  .cornerRadius(11)
+                                  .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.purple.opacity(0.5), lineWidth: 1))
+                          }
+                      }
+
+                      if !res.changes.isEmpty {
+                          Divider().background(Color.white.opacity(0.1))
+                          Text("CHI TIẾT THAY ĐỔI (\(res.changes.count) MỤC)")
+                              .font(.caption2.bold())
+                              .foregroundColor(.gray)
+
+                          ForEach(res.changes.prefix(15)) { row in
+                              HStack {
+                                  Text(row.offset)
+                                      .font(.caption2.monospaced())
+                                      .foregroundColor(.gray)
+                                  Text(row.field)
+                                      .font(.caption2)
+                                      .foregroundColor(.white)
+                                      .lineLimit(1)
+                                  Spacer()
+                                  Text(row.afterVal)
+                                      .font(.caption2.monospaced())
+                                      .foregroundColor(.teal)
+                              }
+                          }
+                      }
+                  }
+                  .padding(14)
+                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .cornerRadius(16)
+                  .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.green.opacity(0.45), lineWidth: 1))
+              }
+
+              // MARK: - TAB 2: KHO TỆP & CHIA SẺ (QUẢN LÝ FILE ĐÃ LƯU)
+              private var vaultTab: some View {
+                  NavigationView {
+                      List {
+                          Section(header: Text("Tệp đã lưu trong TunUnityFS (\(vault.savedFiles.count))")) {
+                              if vault.savedFiles.isEmpty {
+                                  VStack(spacing: 8) {
+                                      Image(systemName: "tray")
+                                          .font(.largeTitle)
+                                          .foregroundColor(.gray)
+                                      Text("Chưa có tệp nào trong Kho")
+                                          .font(.subheadline.bold())
+                                      Text("Bấm \"Lưu vào Kho\" sau khi chỉnh sửa để lưu trữ, đổi tệp nguồn hoặc chia sẻ sang Filza / AirDrop.")
+                                          .font(.caption)
+                                          .foregroundColor(.gray)
+                                          .multilineTextAlignment(.center)
+                                  }
+                                  .frame(maxWidth: .infinity)
+                                  .padding(.vertical, 24)
+                              } else {
+                                  ForEach(vault.savedFiles) { item in
+                                      VStack(alignment: .leading, spacing: 8) {
+                                          HStack {
+                                              Image(systemName: "doc.fill")
+                                                  .foregroundColor(.teal)
+                                              Text(item.name)
+                                                  .font(.subheadline.bold())
+                                                  .lineLimit(1)
+                                              Spacer()
+                                              Text("\(item.size) B")
+                                                  .font(.caption.monospaced())
+                                                  .foregroundColor(.gray)
+                                          }
+
+                                          HStack(spacing: 10) {
+                                              Button {
+                                                  shareURL = item.url
+                                                  showingShareSheet = true
+                                              } label: {
+                                                  Label("Chia sẻ / Filza", systemImage: "square.and.arrow.up")
+                                                      .font(.caption.bold())
+                                              }
+                                              .buttonStyle(.borderedProminent)
+                                              .tint(.teal)
+
+                                              Button {
+                                                  if let d = try? Data(contentsOf: item.url) {
+                                                      exportDocument = BinaryExportDocument(data: d)
+                                                      sourceName = item.name
+                                                      showingExporter = true
+                                                  }
+                                              } label: {
+                                                  Label("Xuất ra Tệp", systemImage: "folder")
+                                                      .font(.caption.bold())
+                                              }
+                                              .buttonStyle(.bordered)
+                                              .tint(.cyan)
+
+                                              Button {
+                                                  if let d = try? Data(contentsOf: item.url) {
+                                                      sourceData = d
+                                                      sourceName = item.name
+                                                      metadata = UnityFSEngine.analyze(data: d, fileName: item.name)
+                                                      alertMessage = "Đã nạp lại \(item.name) làm tệp nguồn!"
+                                                  }
+                                              } label: {
+                                                  Label("Nạp sửa", systemImage: "arrow.uturn.left")
+                                                      .font(.caption.bold())
+                                              }
+                                              .buttonStyle(.bordered)
+                                          }
+                                      }
+                                      .padding(.vertical, 4)
+                                  }
+                                  .onDelete { idxSet in
+                                      for idx in idxSet {
+                                          vault.deleteFile(vault.savedFiles[idx])
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      .navigationTitle("Kho tệp & Chia sẻ")
+                      .toolbar {
+                          ToolbarItem(placement: .navigationBarTrailing) {
+                              Button {
+                                  vault.refreshVault()
+                              } label: {
+                                  Image(systemName: "arrow.clockwise")
+                              }
+                          }
+                      }
+                  }
+              }
+
+              // MARK: - TAB 3: PHÂN TÍCH NHỊ PHÂN & HEX
+              private var inspectorTab: some View {
+                  NavigationView {
+                      ScrollView {
+                          VStack(alignment: .leading, spacing: 14) {
+                              if let data = patchResult?.outputData ?? sourceData {
+                                  VStack(alignment: .leading, spacing: 8) {
+                                      Text("XEM TRƯỚC HEX HEADER (256 BYTE ĐẦU)")
+                                          .font(.caption.bold())
+                                          .foregroundColor(.teal)
+                                      Text(hexDump(data.prefix(256)))
+                                          .font(.system(size: 11, design: .monospaced))
+                                          .foregroundColor(.green)
+                                          .padding(10)
+                                          .frame(maxWidth: .infinity, alignment: .leading)
+                                          .background(Color.black)
+                                          .cornerRadius(12)
+                                  }
+                                  .padding(14)
+                                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                                  .cornerRadius(16)
+                              } else {
+                                  VStack(spacing: 10) {
+                                      Image(systemName: "cpu")
+                                          .font(.largeTitle)
+                                          .foregroundColor(.teal)
+                                      Text("Chưa có dữ liệu nhị phân")
+                                          .font(.headline)
+                                      Text("Hãy chọn tệp assetindexer ở tab Công cụ Aim để phân tích cấu trúc UnityFS, SHA-1 và vùng nhớ Hex.")
+                                          .font(.caption)
+                                          .foregroundColor(.gray)
+                                          .multilineTextAlignment(.center)
+                                  }
+                                  .frame(maxWidth: .infinity)
+                                  .padding(30)
+                              }
+                          }
+                          .padding(14)
+                      }
+                      .background(Color(red: 0.035, green: 0.051, blue: 0.086).ignoresSafeArea())
+                      .navigationTitle("Phân tích & Hex")
+                  }
+              }
+
+              // MARK: - HELPERS
+              private func sliderRow(_ label: String, value: Binding<Float>, range: ClosedRange<Float>, step: Float) -> some View {
+                  VStack(alignment: .leading, spacing: 4) {
+                      HStack {
+                          Text(label).font(.caption).foregroundColor(.gray)
+                          Spacer()
+                          Text(String(format: "%.3f", value.wrappedValue))
+                              .font(.caption.monospaced().bold())
+                              .foregroundColor(.teal)
+                      }
+                      Slider(value: value, in: range, step: step)
+                          .tint(.teal)
+                  }
+              }
+
+              private func handleFileImport(_ result: Result<[URL], Error>) {
+                  switch result {
+                  case .success(let urls):
+                      guard let url = urls.first else { return }
+                      let secured = url.startAccessingSecurityScopedResource()
+                      defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                      do {
+                          let data = try Data(contentsOf: url)
+                          sourceData = data
+                          sourceName = url.lastPathComponent
+                          metadata = UnityFSEngine.analyze(data: data, fileName: sourceName)
+                          patchResult = nil
+                      } catch {
+                          alertMessage = "Không đọc được tệp: \(error.localizedDescription)"
+                      }
+                  case .failure(let err):
+                      alertMessage = "Lỗi chọn tệp: \(err.localizedDescription)"
+                  }
+              }
+
+              private func runPatch() {
+                  guard let src = sourceData else { return }
+                  patchResult = UnityFSEngine.applyPatch(
+                      source: src,
+                      fileName: sourceName,
+                      preset: selectedPreset,
+                      posX: posX, posY: posY, posZ: posZ,
+                      scaleX: scaleX, scaleY: scaleY, scaleZ: scaleZ,
+                      atenaEnabled: atenaEnabled,
+                      handPillarEnabled: handPillarEnabled,
+                      armLength: armLength,
+                      armThickness: armThickness,
+                      bodyMultiplier: bodyMultiplier,
+                      hitboxMultiplier: hitboxMultiplier
+                  )
+              }
+
+              private func hexDump(_ data: Data) -> String {
+                  let bytes = [UInt8](data)
+                  var lines: [String] = []
+                  for i in stride(from: 0, to: bytes.count, by: 16) {
+                      let chunk = bytes[i..<min(i + 16, bytes.count)]
+                      let hexPart = chunk.map { String(format: "%02X", $0) }.joined(separator: " ")
+                      lines.append(String(format: "%04X: %@", i, hexPart))
+                  }
+                  return lines.joined(separator: "\n")
               }
           }
           EOF
 
+          # 4. Generate Xcode Project via XcodeGen
           cat << 'EOF' > project.yml
           name: TunUnityFS
           options:
@@ -137,15 +1172,13 @@ jobs:
               type: application
               platform: iOS
               sources:
-                - path: BuildSrc/TunUnityFSApp.swift
-                - path: BuildSrc/index.html
-                  buildPhase: resources
+                - BuildSrc
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "28.8"
-                  CURRENT_PROJECT_VERSION: "4"
+                  MARKETING_VERSION: "29.0"
+                  CURRENT_PROJECT_VERSION: "1"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -178,14 +1211,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
           APP_PATH="$RUNNER_TEMP/TunUnityFS.xcarchive/Products/Applications/TunUnityFS.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Không tìm thấy TunUnityFS.app trong xcarchive!"
+            exit 1
+          fi
+
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
           rm -rf "$RUNNER_TEMP/Payload/TunUnityFS.app/_CodeSignature"
-
-          # Đảm bảo tuyệt đối index.html luôn nằm trong gói .app trước khi ký bằng ESign/TrollStore
-          cp -f index.html "$RUNNER_TEMP/Payload/TunUnityFS.app/index.html"
-
-          echo "=== Nội dung bên trong TunUnityFS.app ==="
-          ls -lh "$RUNNER_TEMP/Payload/TunUnityFS.app"
 
           cd "$RUNNER_TEMP"
           zip -qry "$GITHUB_WORKSPACE/TunUnityFS.ipa" Payload
