@@ -38,8 +38,8 @@ jobs:
           rm -rf *.xcodeproj *.xcworkspace BuildSrc AppSrc AppResources
           find . -maxdepth 3 -name "*.swift" -delete
 
-          mkdir -p BuildSrc AppResources
-          cp -f index.html AppResources/index.html
+          mkdir -p BuildSrc
+          cp -f index.html BuildSrc/index.html
 
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
@@ -137,15 +137,15 @@ jobs:
               type: application
               platform: iOS
               sources:
-                - BuildSrc
-              resources:
-                - AppResources
+                - path: BuildSrc/TunUnityFSApp.swift
+                - path: BuildSrc/index.html
+                  buildPhase: resources
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
                   MARKETING_VERSION: "28.8"
-                  CURRENT_PROJECT_VERSION: "3"
+                  CURRENT_PROJECT_VERSION: "4"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -178,14 +178,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
           APP_PATH="$RUNNER_TEMP/TunUnityFS.xcarchive/Products/Applications/TunUnityFS.app"
-          if [ ! -f "$APP_PATH/index.html" ]; then
-            echo "::error::index.html chưa được đóng gói vào TunUnityFS.app!"
-            ls -la "$APP_PATH"
-            exit 1
-          fi
-
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
           rm -rf "$RUNNER_TEMP/Payload/TunUnityFS.app/_CodeSignature"
+
+          # Đảm bảo tuyệt đối index.html luôn nằm trong gói .app trước khi ký bằng ESign/TrollStore
+          cp -f index.html "$RUNNER_TEMP/Payload/TunUnityFS.app/index.html"
 
           echo "=== Nội dung bên trong TunUnityFS.app ==="
           ls -lh "$RUNNER_TEMP/Payload/TunUnityFS.app"
