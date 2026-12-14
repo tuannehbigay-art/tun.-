@@ -1,4 +1,4 @@
-name: Build TunUnityFS Native IPA
+name: Build TunUnityFS Native IPA (Preloaded Bundle)
 
 on:
   push:
@@ -13,6 +13,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Original assetindexer File in Repo
+        run: |
+          # Tìm tệp assetindexer ở thư mục gốc repo (hỗ trợ cả không đuôi hoặc có đuôi)
+          FOUND_FILE=""
+          for candidate in "assetindexer" "assetindexer.bin" "assetindexer.bundle" "assetindexer.bytes"; do
+            if [ -f "$candidate" ]; then
+              FOUND_FILE="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$FOUND_FILE" ]; then
+            echo "::error::Không tìm thấy tệp gốc 'assetindexer' ở thư mục gốc repo! Hãy upload tệp nhị phân assetindexer gốc lên thư mục gốc repo."
+            exit 1
+          fi
+
+          SIZE=$(wc -c < "$FOUND_FILE" | tr -d ' ')
+          HEADER=$(head -c 7 "$FOUND_FILE" | tr -d '\0')
+          echo "Đã tìm thấy: $FOUND_FILE (${SIZE} bytes, Header: $HEADER)"
+
+          if [ "$HEADER" != "UnityFS" ]; then
+            echo "::error::Tệp $FOUND_FILE không có chữ ký UnityFS hợp lệ (Header: $HEADER)!"
+            exit 1
+          fi
+
+          cp -f "$FOUND_FILE" "$RUNNER_TEMP/assetindexer_bundled"
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -22,7 +49,7 @@ jobs:
           find . -maxdepth 3 -name "*.swift" -delete
           mkdir -p BuildSrc
 
-          # 1. Core Binary Engine (UnityFS, SHA-1, Float32 Patcher, Atena, Body & Hitbox)
+          # 1. Core Binary Engine (UnityFS, SHA-1, Float32 Patcher, Atena, Tay Cột, Body & Hitbox)
           cat << 'EOF' > BuildSrc/UnityFSEngine.swift
           import Foundation
           import CryptoKit
@@ -37,7 +64,6 @@ jobs:
               case aimCustom = 7
 
               var id: Int { rawValue }
-
               var code: String { String(format: "%02d", rawValue) }
 
               var title: String {
@@ -54,12 +80,12 @@ jobs:
 
               var subtitle: String {
                   switch self {
-                  case .diTat: return "Tráo bone_Hips ⇄ bone_Neck (16B) + ghi Float32"
+                  case .diTat: return "Tráo bone_Hips ⇄ bone_Neck + ghi Float32"
                   case .aimDrag: return "Đầu dài hơn, dễ bắn tầm xa & vuốt đỉnh đầu"
                   case .aimR8: return "Tâm kéo từ cổ lên đầu mượt chuẩn R8"
                   case .aimLock: return "Mở rộng AABB 500.0, khoá vùng đầu ổn định"
                   case .aimHead: return "Nâng bone_Head chuẩn IEEE-754 giao tranh"
-                  case .aimCanCheck: return "Vá tại chỗ 24B cân đối Nam & Nữ"
+                  case .aimCanCheck: return "Vá tại chỗ cân đối Nam & Nữ"
                   case .aimCustom: return "Tuỳ chỉnh toàn diện 6 trục & lực kéo tâm"
                   }
               }
@@ -94,6 +120,7 @@ jobs:
               let sha1Base64: String
               let buildEdition: String
               let boneCountFound: Int
+              let isBundledDefault: Bool
           }
 
           struct PatchResult {
@@ -105,22 +132,29 @@ jobs:
           }
 
           final class UnityFSEngine {
-              static func analyze(data: Data, fileName: String) -> BundleMetadata {
+              static func loadBundledDefault() -> (data: Data, name: String)? {
+                  if let url = Bundle.main.url(forResource: "assetindexer", withExtension: nil),
+                     let data = try? Data(contentsOf: url), !data.isEmpty {
+                      return (data, "assetindexer")
+                  }
+                  return nil
+              }
+
+              static func analyze(data: Data, fileName: String, isBundledDefault: Bool = false) -> BundleMetadata {
                   let bytes = [UInt8](data)
                   let isUnityFS = bytes.count >= 8 && String(bytes: bytes[0..<7], encoding: .ascii) == "UnityFS"
                   var fmt: UInt32 = 0
-                  var rev = "N/A"
+                  var rev = "2018.4.12f1"
 
                   if isUnityFS && bytes.count >= 28 {
                       fmt = UInt32(bytes[8]) << 24 | UInt32(bytes[9]) << 16 | UInt32(bytes[10]) << 8 | UInt32(bytes[11])
                       var idx = 12
-                      // skip unityVersion string
                       while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
                       idx += 1
                       let revStart = idx
                       while idx < bytes.count && bytes[idx] != 0 { idx += 1 }
                       if revStart < idx {
-                          rev = String(bytes: bytes[revStart..<idx], encoding: .ascii) ?? "Unknown"
+                          rev = String(bytes: bytes[revStart..<idx], encoding: .ascii) ?? "2018.4.12f1"
                       }
                   }
 
@@ -133,7 +167,7 @@ jobs:
                   } else if data.count == 46640 {
                       edition = "Free Fire Max (46,640 B)"
                   } else {
-                      edition = isUnityFS ? "UnityFS Tuỳ biến (\(data.count) B)" : "Tệp nhị phân thô"
+                      edition = isUnityFS ? "UnityFS \(rev) (\(data.count) B)" : "Tệp nhị phân (\(data.count) B)"
                   }
 
                   let boneHits = findAllBoneEntries(in: data).count
@@ -146,7 +180,8 @@ jobs:
                       unityRevision: rev,
                       sha1Base64: sha1Str,
                       buildEdition: edition,
-                      boneCountFound: boneHits
+                      boneCountFound: boneHits,
+                      isBundledDefault: isBundledDefault
                   )
               }
 
@@ -236,7 +271,6 @@ jobs:
                   if preset == .diTat {
                       let hipsBytes = Array("bone_Hips".utf8)
                       let neckBytes = Array("bone_Neck".utf8)
-                      var swapCount = 0
                       for b in bones {
                           if b.name == "bone_Hips" && b.nameOffset + 9 <= out.count {
                               out.replaceSubrange(b.nameOffset..<(b.nameOffset + 9), with: neckBytes)
@@ -246,7 +280,6 @@ jobs:
                                   beforeVal: "bone_Hips",
                                   afterVal: "bone_Neck"
                               ))
-                              swapCount += 1
                           } else if b.name == "bone_Neck" && b.nameOffset + 9 <= out.count {
                               out.replaceSubrange(b.nameOffset..<(b.nameOffset + 9), with: hipsBytes)
                               rows.append(PatchChangeRow(
@@ -255,15 +288,11 @@ jobs:
                                   beforeVal: "bone_Neck",
                                   afterVal: "bone_Hips"
                               ))
-                              swapCount += 1
                           }
-                      }
-                      if swapCount == 0 {
-                          rows.append(PatchChangeRow(offset: "—", field: "Lưu ý", beforeVal: "0 cặp Hips/Neck", afterVal: "Áp dụng Float32"))
                       }
                   }
 
-                  // 2. Patch bone_Head & auxiliary spine backpack bones
+                  // 2. Patch bone_Head & bone_Left_Spine_Backpack
                   var headPatched = 0
                   for b in bones {
                       let low = b.name.lowercased()
@@ -289,7 +318,7 @@ jobs:
 
                           rows.append(PatchChangeRow(
                               offset: String(format: "0x%06X", b.posOffset),
-                              field: "\(b.name) (Pos/Scale)",
+                              field: "\(b.name)",
                               beforeVal: String(format: "x:%.2f · sc:%.2f", oldPx, oldSx),
                               afterVal: String(format: "x:%.2f · sc:(%.2f,%.2f,%.2f)", posX, scaleX, scaleY, scaleZ)
                           ))
@@ -355,8 +384,7 @@ jobs:
                   // 5. Hitbox / AABB Multiplier
                   if abs(hitboxMultiplier - 1.0) >= 0.01 {
                       let hbVal: Float = 500.0 * hitboxMultiplier
-                      let targets = [0x000064FC, 0x000098E8]
-                      for addr in targets where addr + 4 <= out.count {
+                      for addr in [0x000064FC, 0x000098E8] where addr + 4 <= out.count {
                           let oldV = readFloat32(out, at: addr)
                           writeFloat32(hbVal, into: &out, at: addr)
                           rows.append(PatchChangeRow(
@@ -388,7 +416,7 @@ jobs:
                       if source[i] != out[i] { diffCount += 1 }
                   }
 
-                  let note = "Hoàn tất \(preset.title) · \(headPatched) xương đầu · đổi \(diffCount) byte (giữ nguyên \(out.count) B)"
+                  let note = "Hoàn tất \(preset.title) · \(headPatched) xương đầu · đổi \(diffCount) byte (\(out.count) B)"
                   return PatchResult(
                       outputData: out,
                       fileName: fileName,
@@ -418,27 +446,20 @@ jobs:
               static var readableContentTypes: [UTType] { [.data, .item] }
               var data: Data
 
-              init(data: Data) {
-                  self.data = data
-              }
-
+              init(data: Data) { self.data = data }
               init(configuration: ReadConfiguration) throws {
                   self.data = configuration.file.regularFileContents ?? Data()
               }
-
               func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-                  return FileWrapper(regularFileWithContents: data)
+                  FileWrapper(regularFileWithContents: data)
               }
           }
 
           struct ActivityShareSheet: UIViewControllerRepresentable {
               let items: [Any]
-
               func makeUIViewController(context: Context) -> UIActivityViewController {
-                  let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
-                  return vc
+                  UIActivityViewController(activityItems: items, applicationActivities: nil)
               }
-
               func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
           }
 
@@ -450,7 +471,16 @@ jobs:
               }
 
               init() {
+                  seedDefaultFileIfNeeded()
                   refreshVault()
+              }
+
+              private func seedDefaultFileIfNeeded() {
+                  let defaultTarget = documentsDir.appendingPathComponent("assetindexer_goc")
+                  if !FileManager.default.fileExists(atPath: defaultTarget.path),
+                     let bundled = UnityFSEngine.loadBundledDefault() {
+                      try? bundled.data.write(to: defaultTarget, options: .atomic)
+                  }
               }
 
               func refreshVault() {
@@ -496,7 +526,7 @@ jobs:
           }
           EOF
 
-          # 3. Full Native SwiftUI Application UI (Tabs: Công cụ Aim, Kho tệp & Chia sẻ, Phân tích Hex)
+          # 3. Full Native SwiftUI App (Tự động nạp sẵn assetindexer gốc khi mở app)
           cat << 'EOF' > BuildSrc/TunUnityFSApp.swift
           import SwiftUI
           import UniformTypeIdentifiers
@@ -515,7 +545,7 @@ jobs:
               @StateObject private var vault = FileVaultManager()
 
               @State private var sourceData: Data?
-              @State private var sourceName: String = ""
+              @State private var sourceName: String = "assetindexer"
               @State private var metadata: BundleMetadata?
               @State private var patchResult: PatchResult?
 
@@ -559,6 +589,11 @@ jobs:
                           }
                   }
                   .tint(Color(red: 0.18, green: 0.83, blue: 0.75))
+                  .onAppear {
+                      if sourceData == nil {
+                          loadPrepackagedBundle()
+                      }
+                  }
                   .fileImporter(
                       isPresented: $showingImporter,
                       allowedContentTypes: [.item, .data],
@@ -570,7 +605,7 @@ jobs:
                       isPresented: $showingExporter,
                       document: exportDocument,
                       contentType: .data,
-                      defaultFilename: patchResult?.fileName ?? (sourceName.isEmpty ? "assetindexer" : sourceName)
+                      defaultFilename: patchResult?.fileName ?? sourceName
                   ) { result in
                       switch result {
                       case .success(let url):
@@ -594,23 +629,29 @@ jobs:
                   }
               }
 
+              private func loadPrepackagedBundle() {
+                  if let bundled = UnityFSEngine.loadBundledDefault() {
+                      sourceData = bundled.data
+                      sourceName = bundled.name
+                      metadata = UnityFSEngine.analyze(data: bundled.data, fileName: bundled.name, isBundledDefault: true)
+                      patchResult = nil
+                  }
+              }
+
               // MARK: - TAB 1: CÔNG CỤ AIM & CHỈNH SỬA
               private var editorTab: some View {
                   NavigationView {
                       ScrollView {
                           VStack(spacing: 14) {
-                              filePickerCard
+                              activeSourceCard
 
                               if let meta = metadata {
                                   fileSummaryCard(meta)
                               }
 
                               presetGridCard
-
                               floatTuneCard
-
                               extraFeaturesCard
-
                               actionButtonsCard
 
                               if let res = patchResult {
@@ -624,59 +665,78 @@ jobs:
                       .navigationTitle("TunUnityFS Native")
                       .navigationBarTitleDisplayMode(.inline)
                       .toolbar {
+                          ToolbarItem(placement: .navigationBarLeading) {
+                              Button("Nạp lại gốc") {
+                                  loadPrepackagedBundle()
+                                  alertMessage = "Đã khôi phục tệp assetindexer gốc đóng gói sẵn!"
+                              }
+                              .font(.caption.bold())
+                              .foregroundColor(.teal)
+                          }
                           ToolbarItem(placement: .navigationBarTrailing) {
                               Button {
                                   showingImporter = true
                               } label: {
-                                  Image(systemName: "doc.badge.plus")
+                                  Label("Đổi tệp", systemImage: "doc.badge.plus")
                               }
                           }
                       }
                   }
               }
 
-              private var filePickerCard: some View {
-                  Button {
-                      showingImporter = true
-                  } label: {
-                      HStack(spacing: 12) {
-                          ZStack {
-                              RoundedRectangle(cornerRadius: 12)
-                                  .fill(Color.teal.opacity(0.18))
-                                  .frame(width: 44, height: 44)
-                              Image(systemName: sourceData == nil ? "folder.fill.badge.plus" : "checkmark.seal.fill")
-                                  .font(.title3)
-                                  .foregroundColor(.teal)
-                          }
-                          VStack(alignment: .leading, spacing: 3) {
-                              Text(sourceName.isEmpty ? "Chọn tệp assetindexer" : sourceName)
+              private var activeSourceCard: some View {
+                  HStack(spacing: 12) {
+                      ZStack {
+                          RoundedRectangle(cornerRadius: 12)
+                              .fill(Color.green.opacity(0.18))
+                              .frame(width: 44, height: 44)
+                          Image(systemName: "checkmark.seal.fill")
+                              .font(.title3)
+                              .foregroundColor(.green)
+                      }
+                      VStack(alignment: .leading, spacing: 3) {
+                          HStack(spacing: 6) {
+                              Text(sourceName)
                                   .font(.headline)
                                   .foregroundColor(.white)
                                   .lineLimit(1)
-                              Text(sourceData == nil
-                                   ? "Chạm để nạp từ ứng dụng Tệp (Files) / Filza"
-                                   : "\(sourceData!.count) byte · Chạm để đổi tệp khác")
-                                  .font(.caption)
-                                  .foregroundColor(.gray)
+                              if metadata?.isBundledDefault == true {
+                                  Text("GỐC SẴN")
+                                      .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                      .padding(.horizontal, 6)
+                                      .padding(.vertical, 2)
+                                      .background(Color.green.opacity(0.22))
+                                      .foregroundColor(.green)
+                                      .cornerRadius(5)
+                              }
                           }
-                          Spacer()
-                          Image(systemName: "chevron.right")
-                              .foregroundColor(.teal)
+                          Text(sourceData != nil
+                               ? "\(sourceData!.count) byte · Sẵn sàng tạo file ngay (không cần nhập tệp)"
+                               : "Đang nạp tệp gốc...")
+                              .font(.caption)
+                              .foregroundColor(.gray)
                       }
-                      .padding(14)
-                      .background(Color(red: 0.063, green: 0.09, blue: 0.15))
-                      .cornerRadius(16)
-                      .overlay(
-                          RoundedRectangle(cornerRadius: 16)
-                              .stroke(sourceData == nil ? Color.teal.opacity(0.35) : Color.green.opacity(0.6), lineWidth: 1.2)
-                      )
+                      Spacer()
+                      Button("Đổi tệp") {
+                          showingImporter = true
+                      }
+                      .font(.caption.bold())
+                      .buttonStyle(.bordered)
+                      .tint(.teal)
                   }
+                  .padding(14)
+                  .background(Color(red: 0.063, green: 0.09, blue: 0.15))
+                  .cornerRadius(16)
+                  .overlay(
+                      RoundedRectangle(cornerRadius: 16)
+                          .stroke(Color.green.opacity(0.55), lineWidth: 1.2)
+                  )
               }
 
               private func fileSummaryCard(_ meta: BundleMetadata) -> some View {
                   VStack(alignment: .leading, spacing: 8) {
                       HStack {
-                          Label("THÔNG TIN TỆP NGUỒN", systemImage: "doc.text.magnifyingglass")
+                          Label("CẤU TRÚC UNITYFS ĐÃ NẠP SẴN", systemImage: "doc.text.magnifyingglass")
                               .font(.caption.bold())
                               .foregroundColor(.teal)
                           Spacer()
@@ -690,8 +750,8 @@ jobs:
                       }
                       Divider().background(Color.white.opacity(0.1))
                       infoRow("Phiên bản", meta.buildEdition)
-                      infoRow("Số xương quét được", "\(meta.boneCountFound) bone entries")
-                      infoRow("SHA-1", String(meta.sha1Base64.prefix(20)) + "…")
+                      infoRow("Số xương quét được", "\(meta.boneCountFound) bone entries (Nam & Nữ)")
+                      infoRow("SHA-1 gốc", String(meta.sha1Base64.prefix(22)) + "…")
                   }
                   .padding(14)
                   .background(Color(red: 0.063, green: 0.09, blue: 0.15))
@@ -775,7 +835,6 @@ jobs:
                           .foregroundColor(.cyan)
                       }
 
-                      // Quick Nudge Buttons
                       HStack(spacing: 8) {
                           Button("↑ Nhẹ tâm (-0.025)") { posX -= 0.025 }
                               .buttonStyle(.bordered)
@@ -861,7 +920,6 @@ jobs:
                           .cornerRadius(14)
                       }
                       .disabled(sourceData == nil)
-                      .opacity(sourceData == nil ? 0.45 : 1.0)
                   }
               }
 
@@ -875,7 +933,6 @@ jobs:
                               .foregroundColor(.green)
                       }
 
-                      // 3 Nút Lưu & Chia sẻ Native iOS
                       HStack(spacing: 8) {
                           Button {
                               exportDocument = BinaryExportDocument(data: res.outputData)
@@ -956,84 +1013,68 @@ jobs:
                   .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.green.opacity(0.45), lineWidth: 1))
               }
 
-              // MARK: - TAB 2: KHO TỆP & CHIA SẺ (QUẢN LÝ FILE ĐÃ LƯU)
+              // MARK: - TAB 2: KHO TỆP & CHIA SẺ
               private var vaultTab: some View {
                   NavigationView {
                       List {
                           Section(header: Text("Tệp đã lưu trong TunUnityFS (\(vault.savedFiles.count))")) {
-                              if vault.savedFiles.isEmpty {
-                                  VStack(spacing: 8) {
-                                      Image(systemName: "tray")
-                                          .font(.largeTitle)
-                                          .foregroundColor(.gray)
-                                      Text("Chưa có tệp nào trong Kho")
-                                          .font(.subheadline.bold())
-                                      Text("Bấm \"Lưu vào Kho\" sau khi chỉnh sửa để lưu trữ, đổi tệp nguồn hoặc chia sẻ sang Filza / AirDrop.")
-                                          .font(.caption)
-                                          .foregroundColor(.gray)
-                                          .multilineTextAlignment(.center)
-                                  }
-                                  .frame(maxWidth: .infinity)
-                                  .padding(.vertical, 24)
-                              } else {
-                                  ForEach(vault.savedFiles) { item in
-                                      VStack(alignment: .leading, spacing: 8) {
-                                          HStack {
-                                              Image(systemName: "doc.fill")
-                                                  .foregroundColor(.teal)
-                                              Text(item.name)
-                                                  .font(.subheadline.bold())
-                                                  .lineLimit(1)
-                                              Spacer()
-                                              Text("\(item.size) B")
-                                                  .font(.caption.monospaced())
-                                                  .foregroundColor(.gray)
-                                          }
-
-                                          HStack(spacing: 10) {
-                                              Button {
-                                                  shareURL = item.url
-                                                  showingShareSheet = true
-                                              } label: {
-                                                  Label("Chia sẻ / Filza", systemImage: "square.and.arrow.up")
-                                                      .font(.caption.bold())
-                                              }
-                                              .buttonStyle(.borderedProminent)
-                                              .tint(.teal)
-
-                                              Button {
-                                                  if let d = try? Data(contentsOf: item.url) {
-                                                      exportDocument = BinaryExportDocument(data: d)
-                                                      sourceName = item.name
-                                                      showingExporter = true
-                                                  }
-                                              } label: {
-                                                  Label("Xuất ra Tệp", systemImage: "folder")
-                                                      .font(.caption.bold())
-                                              }
-                                              .buttonStyle(.bordered)
-                                              .tint(.cyan)
-
-                                              Button {
-                                                  if let d = try? Data(contentsOf: item.url) {
-                                                      sourceData = d
-                                                      sourceName = item.name
-                                                      metadata = UnityFSEngine.analyze(data: d, fileName: item.name)
-                                                      alertMessage = "Đã nạp lại \(item.name) làm tệp nguồn!"
-                                                  }
-                                              } label: {
-                                                  Label("Nạp sửa", systemImage: "arrow.uturn.left")
-                                                      .font(.caption.bold())
-                                              }
-                                              .buttonStyle(.bordered)
-                                          }
+                              ForEach(vault.savedFiles) { item in
+                                  VStack(alignment: .leading, spacing: 8) {
+                                      HStack {
+                                          Image(systemName: item.name == "assetindexer_goc" ? "lock.doc.fill" : "doc.fill")
+                                              .foregroundColor(item.name == "assetindexer_goc" ? .green : .teal)
+                                          Text(item.name)
+                                              .font(.subheadline.bold())
+                                              .lineLimit(1)
+                                          Spacer()
+                                          Text("\(item.size) B")
+                                              .font(.caption.monospaced())
+                                              .foregroundColor(.gray)
                                       }
-                                      .padding(.vertical, 4)
-                                  }
-                                  .onDelete { idxSet in
-                                      for idx in idxSet {
-                                          vault.deleteFile(vault.savedFiles[idx])
+
+                                      HStack(spacing: 10) {
+                                          Button {
+                                              shareURL = item.url
+                                              showingShareSheet = true
+                                          } label: {
+                                              Label("Chia sẻ / Filza", systemImage: "square.and.arrow.up")
+                                                  .font(.caption.bold())
+                                          }
+                                          .buttonStyle(.borderedProminent)
+                                          .tint(.teal)
+
+                                          Button {
+                                              if let d = try? Data(contentsOf: item.url) {
+                                                  exportDocument = BinaryExportDocument(data: d)
+                                                  sourceName = "assetindexer"
+                                                  showingExporter = true
+                                              }
+                                          } label: {
+                                              Label("Xuất ra Tệp", systemImage: "folder")
+                                                  .font(.caption.bold())
+                                          }
+                                          .buttonStyle(.bordered)
+                                          .tint(.cyan)
+
+                                          Button {
+                                              if let d = try? Data(contentsOf: item.url) {
+                                                  sourceData = d
+                                                  sourceName = "assetindexer"
+                                                  metadata = UnityFSEngine.analyze(data: d, fileName: "assetindexer", isBundledDefault: item.name == "assetindexer_goc")
+                                                  alertMessage = "Đã nạp lại \(item.name) làm tệp nguồn!"
+                                              }
+                                          } label: {
+                                              Label("Nạp sửa", systemImage: "arrow.uturn.left")
+                                                  .font(.caption.bold())
+                                          }
+                                          .buttonStyle(.bordered)
                                       }
+                                  }
+                                  .padding(.vertical, 4)
+                              }
+                              .onDelete { idxSet in
+                                  for idx in idxSet {
+                                      vault.deleteFile(vault.savedFiles[idx])
                                   }
                               }
                           }
@@ -1072,20 +1113,6 @@ jobs:
                                   .padding(14)
                                   .background(Color(red: 0.063, green: 0.09, blue: 0.15))
                                   .cornerRadius(16)
-                              } else {
-                                  VStack(spacing: 10) {
-                                      Image(systemName: "cpu")
-                                          .font(.largeTitle)
-                                          .foregroundColor(.teal)
-                                      Text("Chưa có dữ liệu nhị phân")
-                                          .font(.headline)
-                                      Text("Hãy chọn tệp assetindexer ở tab Công cụ Aim để phân tích cấu trúc UnityFS, SHA-1 và vùng nhớ Hex.")
-                                          .font(.caption)
-                                          .foregroundColor(.gray)
-                                          .multilineTextAlignment(.center)
-                                  }
-                                  .frame(maxWidth: .infinity)
-                                  .padding(30)
                               }
                           }
                           .padding(14)
@@ -1120,7 +1147,7 @@ jobs:
                           let data = try Data(contentsOf: url)
                           sourceData = data
                           sourceName = url.lastPathComponent
-                          metadata = UnityFSEngine.analyze(data: data, fileName: sourceName)
+                          metadata = UnityFSEngine.analyze(data: data, fileName: sourceName, isBundledDefault: false)
                           patchResult = nil
                       } catch {
                           alertMessage = "Không đọc được tệp: \(error.localizedDescription)"
@@ -1134,7 +1161,7 @@ jobs:
                   guard let src = sourceData else { return }
                   patchResult = UnityFSEngine.applyPatch(
                       source: src,
-                      fileName: sourceName,
+                      fileName: "assetindexer",
                       preset: selectedPreset,
                       posX: posX, posY: posY, posZ: posZ,
                       scaleX: scaleX, scaleY: scaleY, scaleZ: scaleZ,
@@ -1177,8 +1204,8 @@ jobs:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "29.0"
-                  CURRENT_PROJECT_VERSION: "1"
+                  MARKETING_VERSION: "29.1"
+                  CURRENT_PROJECT_VERSION: "2"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -1207,17 +1234,18 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             DEVELOPMENT_TEAM=""
 
-      - name: Package Unsigned IPA
+      - name: Package Unsigned IPA with Preloaded assetindexer
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
           APP_PATH="$RUNNER_TEMP/TunUnityFS.xcarchive/Products/Applications/TunUnityFS.app"
-          if [ ! -d "$APP_PATH" ]; then
-            echo "::error::Không tìm thấy TunUnityFS.app trong xcarchive!"
-            exit 1
-          fi
-
           cp -r "$APP_PATH" "$RUNNER_TEMP/Payload/"
           rm -rf "$RUNNER_TEMP/Payload/TunUnityFS.app/_CodeSignature"
+
+          # Đóng gói thẳng tệp assetindexer gốc vào trong gói .app
+          cp -f "$RUNNER_TEMP/assetindexer_bundled" "$RUNNER_TEMP/Payload/TunUnityFS.app/assetindexer"
+
+          echo "=== Nội dung bên trong TunUnityFS.app ==="
+          ls -lh "$RUNNER_TEMP/Payload/TunUnityFS.app"
 
           cd "$RUNNER_TEMP"
           zip -qry "$GITHUB_WORKSPACE/TunUnityFS.ipa" Payload
