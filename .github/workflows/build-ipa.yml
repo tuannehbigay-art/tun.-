@@ -1,4 +1,4 @@
-name: Build TunUnityFS Native IPA (Fast macOS-15)
+name: Build TunUnityFS Native IPA (macOS-15)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -321,7 +321,6 @@ jobs:
                   var out = source
                   let bones = findAllBoneEntries(in: out)
 
-                  // 1. Preset 1: Swap bone_Hips <-> bone_Neck in-place
                   if preset == .diTat {
                       let hipsBytes = Array("bone_Hips".utf8)
                       let neckBytes = Array("bone_Neck".utf8)
@@ -334,7 +333,6 @@ jobs:
                       }
                   }
 
-                  // 2. Patch bone_Head & bone_Left_Spine_Backpack
                   var headPatched = 0
                   for b in bones {
                       let low = b.name.lowercased()
@@ -360,7 +358,6 @@ jobs:
                       }
                   }
 
-                  // 3. Tay cột (Arm / ForeArm / Hand)
                   if handPillarEnabled {
                       for b in bones {
                           let low = b.name.lowercased()
@@ -378,7 +375,6 @@ jobs:
                       }
                   }
 
-                  // 4. Tỉ lệ cơ thể (Body / Leg)
                   if abs(bodyMultiplier - 1.0) >= 0.01 {
                       for b in bones {
                           let low = b.name.lowercased()
@@ -395,7 +391,6 @@ jobs:
                       }
                   }
 
-                  // 5. Hitbox / AABB Multiplier
                   if abs(hitboxMultiplier - 1.0) >= 0.01 {
                       let hbVal: Float = 500.0 * hitboxMultiplier
                       for addr in [0x000064FC, 0x000098E8] where addr + 4 <= out.count {
@@ -403,7 +398,6 @@ jobs:
                       }
                   }
 
-                  // 6. Atena (00 00 FA 43 = 500.0f)
                   if atenaEnabled {
                       let atenaBytes: [UInt8] = [0x00, 0x00, 0xFA, 0x43]
                       for addr in [0x000064FC, 0x000098E8] where addr + 4 <= out.count {
@@ -427,7 +421,7 @@ jobs:
           }
           EOF
 
-          # 2. Interactive 3D Skeleton Rig Preview (SceneKit: Auto 360°, Head Vertical Shift, Horizontal Turn & Stretch)
+          # 2. Interactive 3D Skeleton Rig Preview
           cat << 'EOF' > BuildSrc/Skeleton3DView.swift
           import SwiftUI
           import SceneKit
@@ -984,7 +978,6 @@ jobs:
                   }
               }
 
-              // MARK: - TAB 1: AIM & 3D + THANH THAO TÁC NHANH
               private var editorTab: some View {
                   NavigationView {
                       ZStack(alignment: .bottom) {
@@ -1640,7 +1633,6 @@ jobs:
                   .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.green.opacity(0.45), lineWidth: 1))
               }
 
-              // MARK: - TAB 2: KHO TỆP & CHIA SẺ
               private var vaultTab: some View {
                   NavigationView {
                       List {
@@ -1744,7 +1736,6 @@ jobs:
                   }
               }
 
-              // MARK: - MODALS & HELPERS
               private var saveProfileModal: some View {
                   NavigationView {
                       Form {
@@ -1888,8 +1879,8 @@ jobs:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.tuan2319v.tununityfs
                   PRODUCT_NAME: TunUnityFS
-                  MARKETING_VERSION: "31.1"
-                  CURRENT_PROJECT_VERSION: "6"
+                  MARKETING_VERSION: "31.2"
+                  CURRENT_PROJECT_VERSION: "7"
                   GENERATE_INFOPLIST_FILE: YES
                   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
                   INFOPLIST_KEY_UILaunchScreen_Generation: YES
